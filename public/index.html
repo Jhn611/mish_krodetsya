@@ -11,60 +11,121 @@
   <body>
     <header class="top">
       <div class="top-inner">
-        <a class="brand" href="#arena-page" aria-label="DatsEscape, арена"
-          ><img src="/public/mark.svg" alt="" /><span>DATS<span>ESCAPE</span></span></a
-        >
-        <div class="top-right">
-          <span class="status" id="env-badge"><b></b>Арена жюри</span
-          ><button id="help" class="icon-btn" title="Справка по игре" aria-label="Справка по игре">
-            <i data-i="book"></i>
+        <a class="brand" href="#arena-page" aria-label="DatsEscape, арена">
+          <img src="/public/mark.svg" alt=""><span>DATS<span>ESCAPE</span></span>
+        </a>
+        <span class="status" id="env-badge"><b></b>Арена жюри</span>
+        <div class="actions">
+          <select id="live-env" aria-label="Игровой сервер">
+            <option value="test">Тестовый сервер</option>
+            <option value="prod">Турнирный сервер</option>
+          </select>
+          <button type="button" id="play" class="btn primary" disabled>
+            <i data-i="play"></i>Запустить автопилот
           </button>
         </div>
+        <button id="help" class="icon-btn" title="Справка по игре" aria-label="Справка по игре">
+          <i data-i="book"></i>
+        </button>
       </div>
     </header>
     <main>
       <section id="arena-page" class="page">
-        <div class="heading">
-          <div>
-            <div class="crumb"><span class="signal">▮▮▮</span> ТАКТИЧЕСКАЯ КОНСОЛЬ</div>
+        <div class="round-overview">
+          <div class="heading">
             <h1>Центр управления</h1>
             <p id="round-sub">Ожидание арены</p>
           </div>
-          <div class="actions">
-            <select id="live-env" aria-label="Игровой сервер">
-              <option value="test">Тестовый сервер</option>
-              <option value="prod">Турнирный сервер</option>
-            </select>
-            <button type="button" id="play" class="btn primary" disabled>
-              <i data-i="play"></i>Запустить автопилот
-            </button>
-          </div>
+          <div class="metrics" id="metrics"></div>
         </div>
-        <div class="metrics" id="metrics"></div>
+        <nav class="section-nav" aria-label="Панели арены">
+          <a href="#arena-map">Карта</a>
+          <a href="#team-controls">Приказы</a>
+          <a href="#roster-panel">Отряд</a>
+          <a href="#mouse-controls">Моя мышь</a>
+        </nav>
         <div class="board">
-          <div class="main-col">
-            <section class="panel team-control" aria-labelledby="team-heading">
+          <aside class="command-rail" aria-label="Управление командой и выбранной мышью">
+            <section class="panel team-control" id="team-controls" aria-labelledby="team-heading">
               <div class="panel-head">
                 <h2 id="team-heading"><i data-i="sliders"></i>Приказы отряду</h2>
                 <span class="tiny-status" id="pilot-badge">—</span>
               </div>
               <div class="orders-body">
-                <label class="profile-select">Профиль автопилота <select id="team-mode"></select></label>
-                <p class="control-note" id="profile-description"></p>
-                <div id="commands" class="commands" aria-label="Общий приказ"></div>
+                <div class="team-profile">
+                  <label class="profile-select">Профиль автопилота <select id="team-mode"></select></label>
+                  <p class="control-note" id="profile-description"></p>
+                </div>
+                <div class="command-group">
+                  <h3 class="control-label" id="command-label">Общий приказ</h3>
+                  <div id="commands" class="commands" role="group" aria-labelledby="command-label"></div>
+                  <p id="operator-hint" class="control-note" aria-live="polite"></p>
+                </div>
                 <div class="instructions">
+                  <h3 class="control-label">Поддержка отряда</h3>
                   <label><input type="checkbox" id="team-escort"> Сопровождать носителя монет</label>
                   <label><input type="checkbox" id="team-formation"> Держаться вместе</label>
                   <button class="btn" id="waypoint"><i data-i="pin"></i><span>Точка отряда</span></button>
                 </div>
-                <div id="operator-hint" aria-live="polite"></div>
               </div>
             </section>
-            <section class="panel map-panel">
+            <section class="panel personal-panel" id="mouse-controls" aria-labelledby="personal-heading">
+              <div class="panel-head"><h2 id="personal-heading">Выбранная мышь</h2>
+                <button class="small-btn" id="unit-focus" title="Показать мышь на карте" aria-label="Показать мышь на карте"><i data-i="scan"></i></button>
+              </div>
+              <div id="mouse-detail" class="mouse-detail"></div>
+              <div class="personal-control" id="personal-control" hidden>
+                <label class="manual-switch"><input type="checkbox" id="unit-manual"> Ручное управление</label>
+                <div id="manual-pad" hidden>
+                  <div class="step-buttons" aria-label="Шаг на одну клетку">
+                    <button data-direction="up" aria-label="Шаг вверх">↑</button>
+                    <button data-direction="left" aria-label="Шаг влево">←</button>
+                    <button data-direction="down" aria-label="Шаг вниз">↓</button>
+                    <button data-direction="right" aria-label="Шаг вправо">→</button>
+                  </div>
+                  <p class="control-note" id="manual-hint"></p>
+                </div>
+                <label>Личный профиль<select id="unit-mode"></select></label>
+                <label>Личный приказ<select id="unit-command"></select></label>
+                <button class="btn" id="unit-waypoint"><i data-i="pin"></i><span>Личная точка</span></button>
+              </div>
+            </section>
+            <section class="panel settings-panel">
+              <details id="advanced-settings">
+                <summary>Настройки подключения</summary>
+                <form id="live-form" class="connection-form">
+                  <label>Токен команды
+                    <input id="token" type="password" autocomplete="off" placeholder="X-Auth-Token" />
+                  </label>
+                  <label>Последний ход раунда
+                    <input id="live-limit" type="number" min="1" value="900" required />
+                  </label>
+                  <fieldset>
+                    <legend>Координаты выхода, если известны</legend>
+                    <div class="pair">
+                      <label>X<input id="exit-x" type="number" step="1" placeholder="—" /></label>
+                      <label>Y<input id="exit-y" type="number" step="1" placeholder="—" /></label>
+                    </div>
+                  </fieldset>
+                  <button class="btn" type="submit" id="live-save" hidden>Применить настройки</button>
+                </form>
+                <div class="diagnostic">
+                  <div id="live-info"></div>
+                  <div class="form-actions">
+                    <button class="btn" type="button" id="api-rounds">Расписание</button>
+                    <button class="btn" type="button" id="api-logs">Журнал жюри</button>
+                  </div>
+                  <div id="api-output" aria-live="polite"></div>
+                </div>
+              </details>
+            </section>
+          </aside>
+          <div class="map-column">
+            <section class="panel map-panel" id="arena-map">
               <div class="panel-head">
                 <h2><i data-i="scan"></i>Карта арены</h2>
                 <div class="map-actions">
-                  <span class="map-view-label"><i data-i="eye"></i>Обзор отряда</span>
+                  <span class="map-turn"><i data-i="timer"></i> Ход <strong id="turn-counter">—</strong></span>
                   <button
                     id="expand"
                     title="Развернуть карту"
@@ -98,13 +159,8 @@
                 ><span><b class="dot trap"></b>Ловушки</span><span><b class="cargo-dot">1</b>Монеты у мыши</span>
               </div>
               <p id="ring-status" class="ring-status"></p>
-              <div class="round-progress">
-                <div>
-                  <span><i data-i="timer"></i>Ход раунда</span><strong id="turn-counter"></strong>
-                </div>
-              </div>
             </section>
-            <section class="panel">
+            <section class="panel log-panel">
               <div class="panel-head">
                 <h2><i data-i="terminal"></i>Журнал событий</h2>
                 <span class="muted mono" id="log-count"></span>
@@ -113,75 +169,22 @@
               <div id="journal-file" class="event muted mono" style="overflow-wrap: anywhere" aria-live="polite" hidden></div>
             </section>
           </div>
-          <aside>
-            <section class="panel">
+          <aside class="roster-rail" aria-labelledby="roster-heading">
+            <section class="panel roster-panel" id="roster-panel" aria-labelledby="roster-heading">
               <div class="panel-head">
-                <h2><i data-i="squad"></i>Отряд на арене</h2>
+                <h2 id="roster-heading"><i data-i="squad"></i>Отряд на арене</h2>
                 <span id="squad-count" class="count"></span>
               </div>
               <div id="squad" class="roster"></div>
               <p class="roster-note" id="roster-note"></p>
-            </section>
-            <section class="panel">
-              <div class="panel-head"><h2 id="personal-heading">Выбранная мышь</h2>
-                <button class="small-btn" id="unit-focus" title="Показать мышь на карте" aria-label="Показать мышь на карте"><i data-i="scan"></i></button>
-              </div>
-              <div id="mouse-detail" class="mouse-detail"></div>
-              <div class="personal-control" id="personal-control" hidden>
-                <label>Личный профиль<select id="unit-mode"></select></label>
-                <label>Личный приказ<select id="unit-command"></select></label>
-                <button class="btn" id="unit-waypoint"><i data-i="pin"></i><span>Личная точка</span></button>
-                <label class="manual-switch"><input type="checkbox" id="unit-manual"> Ручное управление</label>
-                <div id="manual-pad" hidden>
-                  <div class="step-buttons" aria-label="Шаг на одну клетку">
-                    <button data-direction="up" aria-label="Шаг вверх">↑</button>
-                    <button data-direction="left" aria-label="Шаг влево">←</button>
-                    <button data-direction="down" aria-label="Шаг вниз">↓</button>
-                    <button data-direction="right" aria-label="Шаг вправо">→</button>
-                  </div>
-                  <p class="control-note" id="manual-hint"></p>
-                </div>
-              </div>
-            </section>
-            <section class="panel">
-              <details id="advanced-settings">
-                <summary>Настройки</summary>
-                <form id="live-form" class="connection-form">
-                  <label>Токен команды
-                    <input id="token" type="password" autocomplete="off" placeholder="X-Auth-Token" />
-                  </label>
-                  <label>Последний ход раунда
-                    <input id="live-limit" type="number" min="1" value="900" required />
-                  </label>
-                  <fieldset>
-                    <legend>Координаты выхода, если известны</legend>
-                    <div class="pair">
-                      <label>X<input id="exit-x" type="number" step="1" placeholder="—" /></label>
-                      <label>Y<input id="exit-y" type="number" step="1" placeholder="—" /></label>
-                    </div>
-                  </fieldset>
-                  <button class="btn" type="submit" id="live-save" hidden>Применить настройки</button>
-                </form>
-                <div class="diagnostic">
-                  <div id="live-info"></div>
-                  <div class="form-actions">
-                    <button class="btn" type="button" id="api-rounds">Расписание</button>
-                    <button class="btn" type="button" id="api-logs">Журнал жюри</button>
-                  </div>
-                  <div id="api-output" aria-live="polite"></div>
-                </div>
-              </details>
-            </section>
               <div class="recall-row" id="recall-row" hidden>
-                <button id="recall" class="btn"><i data-i="reset"></i>Отозвать отряд</button
-                ><span class="muted">Груз будет потерян</span>
+                <button id="recall" class="btn"><i data-i="reset"></i>Отозвать отряд</button>
+                <span class="muted">Груз будет потерян</span>
               </div>
+            </section>
           </aside>
         </div>
       </section>
-      <footer>
-        <span><b></b> DatsEscape</span><span>Тактическая консоль отряда</span>
-      </footer>
     </main>
     <dialog id="guide">
       <div class="panel-head">

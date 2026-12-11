@@ -2,6 +2,7 @@ import { request as httpsRequest } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { updateRoster } from './roster.mjs';
 import { checkStep, personalOptions } from './orders.mjs';
+import { estimateRings } from '../game/rings.mjs';
 
 const origins = new Map([
   ['test', 'https://games-test.datsteam.dev'],
@@ -97,6 +98,18 @@ function blankState() {
   };
 }
 
+function surveyedMap(view) {
+  const known = view.plan?.known || view.known;
+  if (!view.arena || !known) return null;
+  return {
+    environment: view.environment, roundId: view.arena.roundId, turnNo: view.arena.turnNo,
+    known: {
+      cells: known.cells || [], walls: known.walls || [],
+      spawnSites: known.spawnSites || [], spawnCells: known.spawnCells || [], confirmedExit: known.confirmedExit || null,
+    },
+  };
+}
+
 export class LiveSession {
   #createPlanner;
   #transport;
@@ -106,6 +119,8 @@ export class LiveSession {
   #info = null;
   #nextRequestAt = 0;
   #lastAttempt = null;
+  #lastKnown = null;
+  #resumeMap = null;
 
   constructor({ createPlanner, transport = sendRequest, journalFactory, lastView }) {
     if (lastView) this.#state = { ...blankState(), ...lastView };
@@ -115,6 +130,7 @@ export class LiveSession {
   }
 
   snapshot() {
+    if (!this.#state.plan?.known && this.#lastKnown) return { ...this.#state, known: this.#lastKnown };
     return this.#state;
   }
 
@@ -122,9 +138,11 @@ export class LiveSession {
     if (this.#run) throw new Error('Сессия уже запущена.');
     checkCredentials(environment, token);
     if (this.#info) this.#finishInfo(this.#info, new Error('Запуск автопилота прервал диагностический запрос.'));
-    const run = { environment, token, controller: new AbortController(), planner: this.#createPlanner(), recall: null, journal: null };
+    this.#resumeMap = surveyedMap(this.snapshot()) || this.#resumeMap;
+    const run = { environment, token, controller: new AbortController(), planner: null, recall: null, journal: null };
     const state = { ...blankState(), running: true, phase: 'connecting', environment, options: { ...options } };
     this.#state = state;
+    this.#lastKnown = null;
     this.#run = run;
     const onError = error => {
       if (this.#state !== state || state.logError) return;
@@ -342,10 +360,24 @@ export class LiveSession {
           ? receivedAt + seconds * 1000 - Math.min((receivedAt - sentAt) / 2, 250)
           : null;
         const old = this.#state.arena;
-        const fresh = old?.roundId !== arena.roundId || old?.turnNo !== arena.turnNo;
+        const newMap = !old || old.roundId !== arena.roundId || arena.turnNo < old.turnNo;
+        const fresh = newMap || arena.turnNo !== old.turnNo;
         this.#state.arena = arena;
         if (fresh) {
-          this.#state.roster = updateRoster(old?.roundId === arena.roundId ? this.#state.roster : [], arena);
+          if (newMap) {
+            const saved = this.#resumeMap;
+            const checkpoint = !old && saved?.environment === run.environment && saved.roundId === arena.roundId &&
+              arena.turnNo >= saved.turnNo ? saved : null;
+            run.planner = this.#createPlanner(checkpoint);
+            this.#lastKnown = null;
+            if (checkpoint) {
+              const restored = { ...checkpoint.known, exit: checkpoint.known.confirmedExit };
+              this.#lastKnown = { ...restored, rings: estimateRings(restored) };
+              this.#record(run, 'map.restore', { fromTurn: checkpoint.turnNo, known: checkpoint.known });
+            }
+            this.#resumeMap = null;
+          } else this.#lastKnown = this.#state.plan?.known || this.#lastKnown;
+          this.#state.roster = updateRoster(newMap ? [] : this.#state.roster, arena);
           this.#state.plan = null;
           if (old?.roundId === arena.roundId && arena.turnNo > old.turnNo + 1) {
             this.#record(run, 'turn.gap', { first: old.turnNo + 1, last: arena.turnNo - 1 });
@@ -353,6 +385,8 @@ export class LiveSession {
           // Store the API observation, including the outcome of the previous turn,
           // instead of the entire growing planner atlas.
           const observation = Object.fromEntries(listFields.map(field => [field, arena[field]]));
+          if (Array.isArray(arena.exits)) observation.exits = arena.exits;
+          if (Array.isArray(arena.spawns)) observation.spawns = arena.spawns;
           this.#record(run, 'arena', { nextTurnIn: seconds, ...observation });
         }
         if (run.recall) {
@@ -366,9 +400,8 @@ export class LiveSession {
             this.#state.recallPending = false;
           }
         }
-        if (old?.roundId !== arena.roundId) {
+        if (newMap) {
           if (old) {
-            run.planner = this.#createPlanner();
             this.#state.pendingSteps = {};
             const clear = { waypoint: null, exit: null };
             if (this.#state.options.mouseOrders) clear.mouseOrders = {};

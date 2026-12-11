@@ -37,6 +37,14 @@ class Atlas {
   tail = null;
   bounds = [Infinity, Infinity, -Infinity, -Infinity];
 
+  restore(known) {
+    for (const p of known.cells || []) if (valid(p)) this.floor(p);
+    for (const p of known.walls || []) if (valid(p)) this.wall(p);
+    for (const p of known.spawnCells || []) if (valid(p)) this.spawns.add(key(p));
+    this.spawnSites = (known.spawnSites || []).filter(valid).map(p => p.slice(0, 2));
+    if (valid(known.confirmedExit)) this.exit = this.floor(known.confirmedExit).pos;
+  }
+
   floor(p) {
     const k = key(p);
     let node = this.points.get(k);
@@ -430,13 +438,16 @@ function goalForMouse(c, m, start) {
   return best;
 }
 
-export function createPlanner() {
+export function createPlanner(checkpoint) {
   let roundId, atlas;
   return {
     plan(arena, options = {}) {
       if (!atlas || arena.roundId !== roundId || arena.turnNo < atlas.observedTurn) {
         atlas = new Atlas();
         roundId = arena.roundId;
+        if (checkpoint?.known && checkpoint.roundId === roundId && arena.turnNo >= checkpoint.turnNo)
+          atlas.restore(checkpoint.known);
+        checkpoint = null;
       }
       atlas.observe(arena);
       const mice = (arena.mice || []).filter(m => valid(m.position));
@@ -590,7 +601,11 @@ export function createPlanner() {
         decisions.push({id:m.id,role,reason,target,path});
       }
       for (const id of atlas.previous.keys()) if (!atlas.histories.has(id)) atlas.previous.delete(id);
-      const known = {cells:atlas.cells,walls:atlas.walls,exit:exit ? [...exit] : null,spawnSites:atlas.spawnSites,rings};
+      const known = {cells:atlas.cells,walls:atlas.walls,exit:exit ? [...exit] : null};
+      if (atlas.spawnSites.length) known.spawnSites = atlas.spawnSites;
+      if (atlas.spawns.size) known.spawnCells = [...atlas.spawns].map(k => k.split(',').map(Number));
+      if (atlas.exit) known.confirmedExit = [...atlas.exit];
+      if (rings) known.rings = rings;
       return {command,decisions,known};
     }
   };

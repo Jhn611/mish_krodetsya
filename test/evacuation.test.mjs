@@ -92,3 +92,20 @@ test('cautious collection prefers a safer pile outside a ready enemy approach', 
   assert.deepEqual(pick('cautious'),[2,2]);
   assert.deepEqual(pick('cautious',{...arena,enemy:[{...enemy,dashCooldown:3}]}),[4,0]);
 });
+
+test('the jury result identifies an evacuation by dash or move after a missed turn or reconnect', () => {
+  for (const action of ['move','dash']) {
+    const planner=createPlanner();
+    const first={roundId:'network-gap',turnNo:15,mice:[mouse],cells:[start]};
+    planner.plan(first);
+    const result={mouseId:mouse.id,alive:true,action,position:exit,steps:1,completed:true};
+    const next={roundId:first.roundId,turnNo:18,mice:[],moves:[result]};
+    for (const p of [planner,createPlanner()]) {
+      const r=p.plan(next);
+      assert.deepEqual(r.known.exit,exit);
+      assert.ok(r.known.cells.some(cell=>String(cell)===String(exit)));
+    }
+    assert.equal(createPlanner().plan({...next,mice:[mouse]}).known.exit,null);
+    assert.equal(createPlanner().plan({...next,moves:[{...result,alive:false}]}).known.exit,null);
+  }
+});

@@ -87,6 +87,16 @@ class Atlas {
     }
     for (const result of a.moves || []) {
       const last = this.previous.get(result.mouseId);
+      // The jury reports the final position and survival even after a reconnect.
+      // A survivor disappearing from our roster after movement reached the exit.
+      if (!present.has(result.mouseId) && result.alive === true && ['move','dash'].includes(result.action) &&
+          !['dead','recalled','invalid'].includes(result.reason) && valid(result.position)) {
+        this.exit = this.floor(result.position).pos;
+        if (last?.turn === t-1) {
+          this.estimatedScore += 1 + 15 * last.coins;
+          this.lastBank = t;
+        }
+      }
       if (!last || last.turn !== t-1) continue;
       const stopped = last.cmd.path?.[result.steps];
       if (valid(stopped) && ['wall','border'].includes(result.reason)) this.wall(stopped);
@@ -97,12 +107,6 @@ class Atlas {
         const old = this.collisions.get(result.mouseId);
         const at = key(stopped);
         this.collisions.set(result.mouseId,{at, turn:t, until:old?.at === at && old.turn === t-1 ? t+3 : t-1});
-      }
-      if (!present.has(result.mouseId) && result.alive === true && result.action === 'move' &&
-          !['dead','recalled','invalid'].includes(result.reason) && valid(result.position)) {
-        this.exit = result.position.slice(0, 2);
-        this.estimatedScore += 1 + 15 * last.coins;
-        this.lastBank = t;
       }
     }
     for (const p of a.walls || []) if (valid(p)) this.wall(p);

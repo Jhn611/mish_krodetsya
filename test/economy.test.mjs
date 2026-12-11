@@ -33,6 +33,14 @@ test('missed turns, cancelled moves, mixed piles and full pockets cannot measure
   }
 });
 
+test('a bag can still contain coins after filling the first carrier’s remaining slot',()=>{
+  const history=new BagObservations();
+  history.observe(at(1,[mouse(0,4)],{bags:[bag(1)]}));
+  history.observe(at(2,[mouse(1,5)],{bags:[bag(1)],moves:[moved]}));
+  assert.equal(history.collected,1);
+  assert.equal(history.checked.has('1,0'),false);
+});
+
 test('a nearby hidden bag can justify the stop compared with a remote single coin',()=>{
   const options={command:'coins'};
   const obs=at(1,[mouse(0)],{coins:[[19,0]],bags:[bag(1)]});

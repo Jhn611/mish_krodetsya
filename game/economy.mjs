@@ -29,7 +29,7 @@ export class BagObservations {
         const k=pointKey(now.position);
         if (k===pointKey(before.position) || !last.bags.has(k) || this.checked.has(k)) continue;
         // Don't turn two sightings of the same residual bag into two samples.
-        if (bags.has(k)) this.checked.set(k,arena.turnNo);
+        if (bags.has(k) && coins(now)<coinCapacity(now)) this.checked.set(k,arena.turnNo);
         if (last.loose.has(k)) continue;
         this.visits++;
         this.collected+=Math.max(0,coins(now)-coins(before));

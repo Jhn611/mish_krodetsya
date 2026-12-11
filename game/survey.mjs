@@ -167,6 +167,8 @@ export function establishedPassage(c,m) {
   const {rings,search}=c;
   if (!rings) return null;
   const current=radius(m.position,rings.center), speed=m.speed || 5;
+  // An entrance on a wide ring can require a long walk around the arc.
+  const detourFactor=rings.outer.radius-rings.inner.radius>speed*3 ? 3.5 : 2;
   let best=null, bestCost=Infinity;
   for (const passage of c.survey.passages.values()) {
     const inner=radius(passage.pos,rings.center), gain=current-inner;
@@ -174,7 +176,8 @@ export function establishedPassage(c,m) {
     const n=c.atlas.points.get(key(passage.pos));
     if (!n || !search.has(n.i)) continue;
     const distance=search.dist[n.i];
-    if (distance<=speed || distance>gain*2+speed*2 || distance>=bestCost) continue;
+    if (distance<=speed || distance>gain*detourFactor+speed*2 ||
+        Math.ceil(distance/speed)>c.stepsLeft || distance>=bestCost) continue;
     bestCost=distance;
     best={id:n.i,role:'regroup',reason:'Пройти к внутреннему кольцу по открытому товарищем коридору'};
   }

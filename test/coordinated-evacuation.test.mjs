@@ -131,3 +131,20 @@ test('a connected passage reached by a teammate guides a distant mouse even afte
   const disconnected=createPlanner({roundId:'r',turnNo:1,known:{...known,cells:divided,walls:[[117,80]]}});
   assert.notEqual(route(disconnected,divided).decisions.find(d=>d.id==='distant').role,'regroup');
 });
+
+test('followers take a winding surveyed route to the next ring only while it fits in the remaining turns', () => {
+  // The guide has advanced 70 cells radially, but the only surveyed path is
+  // 170 steps. The first 50 steps run sideways around the outside of a wall.
+  const cells=[...Array.from({length:51},(_,i)=>[550,400+i]),
+    ...Array.from({length:70},(_,i)=>[549-i,450]),
+    ...Array.from({length:50},(_,i)=>[480,449-i])];
+  const walls=border(cells,[[551,400]]);
+  const known={cells,walls,spawnSites:[[560,400],[400,560],[240,400]]};
+  const arena={roundId:'detour',turnNo:10,cells,walls,mice:[mouse('guide',[480,400]),mouse('follower',[550,400])]};
+  const follow=turnLimit=>createPlanner({roundId:'detour',turnNo:9,known})
+    .plan(arena,{command:'escape',turnLimit}).decisions.find(d=>d.id==='follower');
+  const enoughTime=follow(43);
+  assert.equal(enoughTime.role,'regroup');
+  assert.deepEqual(enoughTime.path[0],[550,401]);
+  assert.notEqual(follow(42).role,'regroup');
+});

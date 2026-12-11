@@ -5,10 +5,21 @@ const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, '0');
 const num = (n) => (n == null ? '—' : n.toLocaleString('ru-RU'));
 const modes = {
-  balanced: ['Баланс', 'Разведка, сбор и сдача монет'],
-  cautious: ['Осторожная', 'Меньше риска для мышей с грузом'],
-  evacuate: ['Эвакуация', 'Направить отряд к выходу'],
+  balanced: ['Баланс', 'Разведывает, собирает груз и атакует, когда может добить соперника.'],
+  cautious: ['Осторожная', 'Берегает носителей, раньше возвращает груз и избегает атак по своей инициативе.'],
+  evacuate: ['Эвакуация', 'Ищет короткий путь к выходу, в том числе с пустым карманом.'],
 };
+const commands = {
+  auto: ['Автопилот', 'Следовать профилю стратегии'],
+  coins: ['Искать монеты', 'Найти монету, закончить ход на ней и доставить груз'],
+  escape: ['Побег', 'Искать выход и эвакуироваться'],
+  split: ['Разделиться', 'Развести разведчиков по разным участкам карты'],
+  fight: ['Сражаться', 'Искать подходящую цель для атаки'],
+  explore: ['Исследовать', 'Открывать новые проходы'],
+  gather: ['Собраться', 'Собрать мышей рядом и удерживать группу'],
+};
+const directions = { up:[0,-1], right:[1,0], down:[0,1], left:[-1,0] };
+const statusNames = { absent:'Покинула арену', dead:'Погибла', recalled:'Отозвана', evacuated:'Эвакуирована' };
 const roleNames = {
   explore: 'Разведка',
   collect: 'Сбор',
@@ -18,6 +29,8 @@ const roleNames = {
   rally: 'Метка',
   wait: 'Ожидание',
   recall: 'Отзыв',
+  escort: 'Сопровождение', formation: 'Строй', gather: 'Сбор отряда', manual: 'Ручное управление',
+  split: 'Рассредоточение', fight: 'Сближение для атаки', defend: 'Защита',
 };
 const phaseNames = {
   stopped: 'Отключено',
@@ -27,8 +40,8 @@ const phaseNames = {
   error: 'Ошибка',
 };
 let live = {};
-let selectedMode = 'balanced';
-let marking = false, selected = null, slots = [], slotGeneration = '';
+let draft = { mode: 'balanced', command: 'auto', escort: false, formation: false };
+let marking = null, selected = null;
 let busy = false, polling = false, liveRevision = 0;
 let toastTimer, previousRound = null, diagnosticResource = null;
 let localAvailable = false;
@@ -63,8 +76,7 @@ function liveOptions() {
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new Error('Укажите положительный номер последнего хода.');
   return {
-    mode: selectedMode,
-    waypoint: live.options?.waypoint ?? null,
+    ...draft,
     exit: x ? [Number(x), Number(y)] : null,
     turnLimit: limit,
   };
@@ -84,12 +96,13 @@ function gotLive(state) {
   if (round) previousRound = round;
   live = state;
   if (firstState || started || newRound) updateLiveForms();
-  if ((firstState || state.running) && state.options?.mode) selectedMode = state.options.mode;
+  if (firstState || state.running) {
+    for (const key of Object.keys(draft)) if (state.options?.[key] !== undefined) draft[key] = state.options[key];
+  }
   if (started || newRound) {
     marking = false;
     selected = null;
-    slots = [];
-    map.fit();
+    map.reset();
   }
   if (!live.running) marking = false;
   render();
@@ -128,12 +141,22 @@ async function editLive(action) {
 }
 function updateOption(part) {
   marking = false;
-  if (live.running) void editLive(async () => gotLive(await api('options', { ...live.options, ...part })));
+  if (live.running) void editLive(async () => gotLive(await api('options', part)));
+  else { Object.assign(draft, part); render(); }
+}
+function mouseContext(id) {
+  return { mouseId: id, roundId: live.arena?.roundId, turnNo: live.arena?.turnNo };
+}
+function updateMouse(part) {
+  if (!live.running || !selected) return;
+  const context = mouseContext(selected);
+  marking = null;
+  void editLive(async () => gotLive(await api('mouse', { ...context, ...part })));
 }
 function renderMetrics(s, mice) {
   const stats = [
     ['Очки команды', s.score, 'trophy', '#ffca65', '#332d22', ''],
-    ['Мыши в строю', mice?.length, 'mouse', '#77dfc1', '#22312d', ' / 10'],
+    ['Мыши в строю', mice?.length, 'mouse', '#77dfc1', '#22312d', ''],
     ['Сдано монет', s.banked, 'coins', '#b49afb', '#2c2838', ''],
     ['Потери отряда', s.lost, 'loss', '#f08891', '#34272c', ''],
   ];
@@ -144,42 +167,73 @@ function renderMetrics(s, mice) {
     )
     .join('');
 }
+function chooseMouse(id, focus = false) {
+  if (id !== selected && marking?.scope === 'mouse') marking = null;
+  selected = id;
+  render();
+  if (focus && map.focus(id)) $('map-stage').scrollIntoView({ block: 'nearest' });
+}
 function renderSquad(arena, plan) {
-  if (!arena.roundId) {
-    $('squad-count').textContent = '—';
-    $('squad').replaceChildren();
-    $('mouse-detail').textContent = 'Ожидание данных арены.';
-    return;
+  const mice = new Map((arena.mice || []).map(m => [m.id, m]));
+  const roster = live.roster || [...mice.keys()].map(id => ({ id, status: 'active' }));
+  if (!roster.some(r => r.id === selected)) selected = mice.keys().next().value || null;
+  const decisions = new Map((plan?.decisions || []).map(d => [d.id, d]));
+  const numbers = new Map(roster.map((r, i) => [r.id, pad(i + 1)]));
+  const results = new Map((arena.moves || []).map(m => [m.mouseId, m]));
+  const container = $('squad');
+  const units = Array.from(container.children);
+  if (roster.length !== units.length || roster.some((r, i) => units[i].dataset.id !== r.id)) {
+    container.replaceChildren(...roster.map(({ id }) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'roster-unit';
+      button.dataset.id = id;
+      button.innerHTML = '<strong></strong><small></small><span class="unit-action"></span><span class="unit-reason"></span>';
+      return button;
+    }));
   }
-  const mice = arena.mice || [];
-  const generation = arena.roundId;
-  if (
-    generation !== slotGeneration ||
-    (mice.length && slots.length && !mice.some((m) => slots.includes(m.id)))
-  )
-    slots = [];
-  slotGeneration = generation;
-  for (const m of mice)
-    if (!slots.includes(m.id)) {
-      const replace = slots.findIndex((id) => !mice.some((v) => v.id === id));
-      if (slots.length >= 10 && replace >= 0) slots[replace] = m.id;
-      else slots.push(m.id);
-    }
-  if (!selected || !slots.includes(selected)) selected = mice[0]?.id;
-  $('squad-count').textContent = mice.length + ' / 10';
-  $('squad').innerHTML = Array.from({ length: 10 }, (_, index) => {
-    const id = slots[index],
-      m = mice.find((u) => u.id === id),
-      label = 'Мышь ' + pad(index + 1) + (m ? ' · ' + m.hp + ' HP' : ' · вне арены');
-    return `<button ${id ? '' : 'disabled'} class="unit ${m ? '' : 'dead'} ${id && id === selected ? 'selected' : ''}" aria-pressed="${Boolean(id && id === selected)}" title="${esc(label)}" aria-label="${esc(label)}" data-slot="${index}">${spriteSvg('mouse')}<small>${pad(index + 1)}</small></button>`;
-  }).join('');
-  const m = mice.find((u) => u.id === selected),
-    d = plan?.decisions?.find((v) => v.id === selected);
-  $('mouse-detail').innerHTML = m
-    ? `<strong>Мышь ${pad(slots.indexOf(m.id) + 1)}</strong> · ${esc(m.hp ?? '—')} HP · ${num(m.pocket?.coins ?? 0)} мон. · ${num(m.pocket?.cheese ?? 0)} сыр.<br><span>${esc(d ? (roleNames[d.role] || d.role) + ' · ' + d.reason : 'Ожидает решения')}</span>`
-    : selected
-      ? 'Мышь покинула арену.'
-      : 'Ожидание появления отряда.';
+  roster.forEach(({ id, status }, i) => {
+    const mouse = mice.get(id), decision = decisions.get(id), result = results.get(id);
+    const button = container.children[i];
+    button.classList.toggle('selected', id === selected);
+    button.classList.toggle('departed', !mouse);
+    button.setAttribute('aria-pressed', String(id === selected));
+    button.children[0].textContent = 'Мышь ' + pad(i + 1);
+    button.children[1].textContent = mouse ? (mouse.hp ?? '—') + ' HP · ' + (mouse.pocket?.coins || 0) + ' мон.' : '';
+    const role = decision && (roleNames[decision.role] || decision.role);
+    const actionNames = {move:'Движение',dash:'Рывок',heal:'Лечение',rotate:'Разворот',wait:'Ожидание',recall:'Отзыв'};
+    button.children[2].textContent = mouse ? role || (result && 'Прошлый ход · ' + (actionNames[result.action] || result.action)) || 'Ожидает решения' : statusNames[status] || 'Покинула арену';
+    const reason = decision?.reason || '';
+    button.children[3].textContent = mouse ? reason.replace(/мыш(?:и|ью) (\S+)/gu,
+      (phrase, id) => numbers.has(id) ? phrase.replace(id, '№' + numbers.get(id)) : phrase) : '';
+    button.title = mouse ? 'Двойной щелчок — показать на карте' : 'Состояние по последнему ответу арены';
+  });
+  $('squad-count').textContent = roster.length ? mice.size + ' из ' + roster.length + ' в строю' : '—';
+  $('roster-note').textContent = roster.length ? 'Состав этого похода по данным жюри. Двойной щелчок приближает мышь.' : 'Ожидание состава от сервера жюри.';
+  const m = mice.get(selected), order = live.options?.mouseOrders?.[selected] || {};
+  const entry = roster.find(r => r.id === selected);
+  $('personal-heading').textContent = entry ? 'Управление · Мышь ' + pad(roster.indexOf(entry) + 1) : 'Выбранная мышь';
+  $('unit-focus').disabled = !m;
+  $('mouse-detail').textContent = m ? [
+    m.hp + ' HP', (m.pocket?.coins || 0) + ' мон.', (m.pocket?.cheese || 0) + ' сыр.',
+    ...Object.entries({ boots:'сапоги', belt:'пояс', armor:'броня', cap:'кепка' }).filter(([key]) => m.equipment?.[key]).map(([,name]) => name),
+    '(' + m.position.join(', ') + ')',
+  ].join(' · ') : entry ? statusNames[entry.status] : 'Выберите мышь в списке.';
+  $('personal-control').hidden = !m;
+  $('unit-mode').value = order.mode || '';
+  $('unit-command').value = order.command || '';
+  $('unit-manual').checked = Boolean(order.manual);
+  $('manual-pad').hidden = !order.manual;
+  const pending = live.pendingSteps?.[selected];
+  $('manual-hint').textContent = pending ? 'Шаг запланирован на ход ' + pending.turnNo + '.' : 'Стрелки или WASD — один шаг. Между нажатиями мышь ждёт.';
+  for (const el of $('personal-control').querySelectorAll('button, input, select')) el.disabled = busy || !live.running || !m;
+  targetButton('unit-waypoint', 'Личная точка', 'mouse', order.waypoint);
+}
+function targetButton(id, label, scope, point) {
+  const button = $(id);
+  button.classList.toggle('active', marking?.scope === scope || Boolean(point));
+  button.querySelector('span').textContent = marking?.scope === scope ? 'Отменить выбор' :
+    point ? 'Снять · ' + label + ' (' + point.join(', ') + ')' : label;
 }
 function render() {
   const { arena = null, options, log = [], running, plan } = live;
@@ -197,19 +251,24 @@ function render() {
   $('pilot-badge').classList.toggle('on', Boolean(running));
   $('turn-counter').textContent = num(arena?.turnNo);
   renderMetrics({}, arena?.mice);
-  for (const b of $('modes').children) {
-    b.classList.toggle('selected', b.dataset.mode === selectedMode);
-    b.setAttribute('aria-pressed', b.classList.contains('selected'));
+  $('team-mode').value = draft.mode;
+  $('team-mode').disabled = busy;
+  $('profile-description').textContent = modes[draft.mode]?.[1] || '';
+  for (const key of ['escort','formation']) {
+    $('team-' + key).checked = draft[key];
+    $('team-' + key).disabled = busy;
+  }
+  for (const b of $('commands').children) {
+    const active = b.dataset.command === draft.command;
+    b.setAttribute('aria-pressed', String(active));
+    b.classList.toggle('selected', active);
     b.disabled = busy;
   }
   $('waypoint').disabled = !running || busy;
-  $('waypoint').classList.toggle('active', marking || Boolean(waypoint));
-  $('waypoint').querySelector('span').textContent = waypoint
-    ? 'Снять отметку ' + waypoint.join(', ')
-    : marking
-      ? 'Отменить выбор цели'
-      : 'Указать цель на карте';
-  $('operator-hint').textContent = marking ? 'Выберите проходимую клетку для разведчика.' : '';
+  targetButton('waypoint', 'Точка отряда', 'team', waypoint);
+  $('operator-hint').textContent = commands[draft.command]?.[1] || '';
+  $('target-entry').hidden = !marking;
+  $('target-owner').textContent = marking?.scope === 'mouse' ? 'Личная цель' : 'Цель отряда';
   renderSquad(arena || {}, plan);
   const remaining = arena?.mice?.length || 0;
   $('recall-row').hidden = !running || remaining < 1 || remaining > 3;
@@ -227,7 +286,8 @@ function render() {
           `<div class="event ${e.type === 'warn' || e.type === 'error' ? 'warn' : ''}"><time>${(e.turn ?? e.turnNo) == null ? 'API' : 'ХОД ' + String(e.turn ?? e.turnNo).padStart(3, '0')}</time><span>${esc(e.message)}</span></div>`,
       )
       .join('') || '<div class="event">Ожидание событий раунда.</div>';
-  map.render({ arena: arena || {}, known: plan?.known, plan, waypoint, selected });
+  map.render({ arena: arena || {}, known: plan?.known, plan, waypoint,
+    personalWaypoint: options?.mouseOrders?.[selected]?.waypoint, selected, picking: Boolean(marking) });
   $('token').disabled = Boolean(live.running);
   $('token').required = !live.hasDefaultToken;
   $('token').placeholder = live.hasDefaultToken ? 'Уже настроен. Введите для замены' : 'X-Auth-Token';
@@ -239,58 +299,90 @@ function render() {
 }
 const map = createMap(
   $('map'),
-  (pos, tile) => {
+  (pos) => {
     if (marking) {
-      if (!tile || tile === '#') {
-        feedback('Выберите известную проходимую клетку.');
-        return;
-      }
-      updateOption({ waypoint: pos });
+      setTarget(pos);
       return;
     }
     const m = live.arena?.mice?.find((m) => m.position[0] === pos[0] && m.position[1] === pos[1]);
     if (m) {
-      selected = m.id;
-      render();
+      chooseMouse(m.id);
     }
   },
   (x, y) => {
     $('coords').textContent = 'X ' + x + '   Y ' + y;
   },
-  (z) => {
-    $('zoom-fit').textContent = Number(z.toFixed(1)) + '×';
+  (z, pixels) => {
+    $('zoom-fit').textContent = (z < 0.1 ? Number(z.toPrecision(1)) : Number(z.toFixed(1))) + '×';
+    $('zoom-fit').title = 'Вписать карту · ' + Number(pixels.toFixed(1)) + ' пикс./клетка';
   },
 );
 
 hydrate();
-$('modes').innerHTML = Object.entries(modes)
-  .map(
-    ([key, [name, sub]]) =>
-      `<button class="mode" data-mode="${key}"><i>${icon(key)}</i><div><strong>${name}</strong><small>${sub}</small></div><span class="radio"></span></button>`,
-  )
-  .join('');
-$('modes').onclick = (e) => {
-  const button = e.target.closest('[data-mode]');
-  if (!button || busy) return;
-  if (live.running) updateOption({ mode: button.dataset.mode });
-  else {
-    selectedMode = button.dataset.mode;
-    render();
-  }
+function addOptions(select, choices, inherit) {
+  if (inherit) select.add(new Option(inherit, ''));
+  for (const [value, [name]] of Object.entries(choices)) select.add(new Option(name, value));
+}
+addOptions($('team-mode'), modes);
+addOptions($('unit-mode'), modes, 'Профиль отряда');
+addOptions($('unit-command'), commands, 'Приказ отряда');
+for (const [value, [name, hint]] of Object.entries(commands)) {
+  const button = document.createElement('button');
+  button.dataset.command = value;
+  button.textContent = name;
+  button.title = hint;
+  button.onclick = () => updateOption({ command: value });
+  $('commands').append(button);
+}
+$('team-mode').onchange = e => updateOption({ mode: e.target.value });
+$('team-escort').onchange = e => updateOption({ escort: e.target.checked });
+$('team-formation').onchange = e => updateOption({ formation: e.target.checked });
+$('unit-mode').onchange = e => updateMouse({ mode: e.target.value || null });
+$('unit-command').onchange = e => updateMouse({ command: e.target.value || null });
+$('unit-manual').onchange = e => updateMouse({ manual: e.target.checked });
+$('unit-focus').onclick = () => chooseMouse(selected, true);
+$('squad').onclick = e => {
+  const unit = e.target.closest('[data-id]');
+  if (unit) chooseMouse(unit.dataset.id);
 };
-$('squad').onclick = (e) => {
-  const b = e.target.closest('[data-slot]');
-  if (b) {
-    selected = slots[Number(b.dataset.slot)];
-    render();
-  }
+$('squad').ondblclick = e => {
+  const unit = e.target.closest('[data-id]');
+  if (unit) chooseMouse(unit.dataset.id, true);
 };
-$('waypoint').onclick = () => {
-  if (live.options?.waypoint) updateOption({ waypoint: null });
-  else {
-    marking = !marking;
+function pickTarget(scope) {
+  const target = scope === 'team' ? live.options?.waypoint : live.options?.mouseOrders?.[selected]?.waypoint;
+  if (target) {
+    if (scope === 'team') updateOption({ waypoint: null });
+    else updateMouse({ waypoint: null });
+  } else {
+    marking = marking?.scope === scope ? null : { scope, mouseId: selected };
     render();
+    if (marking) $('target-entry').scrollIntoView({ block:'nearest' });
   }
+}
+function setTarget(point) {
+  if (!marking || !point.every(Number.isSafeInteger)) return;
+  if (marking.scope === 'mouse') {
+    if (selected === marking.mouseId) updateMouse({ waypoint: point });
+  } else updateOption({ waypoint: point });
+}
+$('target-entry').onsubmit = e => {
+  e.preventDefault();
+  const point = [$('target-x').valueAsNumber, $('target-y').valueAsNumber];
+  if (!point.every(Number.isSafeInteger)) return feedback('Введите две целые координаты.');
+  setTarget(point);
+};
+$('target-cancel').onclick = () => { marking = null; render(); };
+$('waypoint').onclick = () => pickTarget('team');
+$('unit-waypoint').onclick = () => pickTarget('mouse');
+function step(direction) {
+  if (busy || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
+  const context = mouseContext(selected);
+  void editLive(async () => gotLive(await api('manual', { ...context, delta: directions[direction] })));
+}
+$('manual-pad').onclick = e => {
+  const button = e.target.closest('[data-direction]');
+  if (button) step(button.dataset.direction);
 };
 $('recall').onclick = () => {
   const mice = live.arena?.mice || [];
@@ -352,6 +444,14 @@ document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape' && marking) {
     marking = false;
     render();
+    return;
+  }
+  const typing = e.target.closest('textarea, select, input:not([type=checkbox]), [contenteditable=true], dialog');
+  if (typing || $('guide').open || e.altKey || e.ctrlKey || e.metaKey || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
+  const keys = { ArrowUp:'up', KeyW:'up', ArrowRight:'right', KeyD:'right', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left' };
+  if (keys[e.code]) {
+    e.preventDefault();
+    if (!e.repeat) step(keys[e.code]);
   }
 });
 $('live-form').onsubmit = (e) => {
@@ -359,7 +459,7 @@ $('live-form').onsubmit = (e) => {
   if (!live.running) return;
   const options = checkedOptions();
   if (options) void editLive(async () => {
-    gotLive(await api('options', options));
+    gotLive(await api('options', {exit:options.exit, turnLimit:options.turnLimit}));
     feedback('Настройки приняты.');
   });
 };

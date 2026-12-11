@@ -43,6 +43,23 @@
         <div class="metrics" id="metrics"></div>
         <div class="board">
           <div class="main-col">
+            <section class="panel team-control" aria-labelledby="team-heading">
+              <div class="panel-head">
+                <h2 id="team-heading"><i data-i="sliders"></i>Приказы отряду</h2>
+                <span class="tiny-status" id="pilot-badge">—</span>
+              </div>
+              <div class="orders-body">
+                <label class="profile-select">Профиль автопилота <select id="team-mode"></select></label>
+                <p class="control-note" id="profile-description"></p>
+                <div id="commands" class="commands" aria-label="Общий приказ"></div>
+                <div class="instructions">
+                  <label><input type="checkbox" id="team-escort"> Сопровождать носителя монет</label>
+                  <label><input type="checkbox" id="team-formation"> Держаться вместе</label>
+                  <button class="btn" id="waypoint"><i data-i="pin"></i><span>Точка отряда</span></button>
+                </div>
+                <div id="operator-hint" aria-live="polite"></div>
+              </div>
+            </section>
             <section class="panel map-panel">
               <div class="panel-head">
                 <h2><i data-i="scan"></i>Карта арены</h2>
@@ -58,6 +75,13 @@
                   </button>
                 </div>
               </div>
+              <form id="target-entry" class="target-entry" hidden>
+                <strong id="target-owner"></strong><span>Нажмите на карту, в том числе в туман, или введите координаты.</span>
+                <label>X <input id="target-x" type="number" step="1" required></label>
+                <label>Y <input id="target-y" type="number" step="1" required></label>
+                <button class="btn">Назначить</button>
+                <button class="btn" type="button" id="target-cancel">Отмена</button>
+              </form>
               <div class="map-stage" id="map-stage">
                 <canvas id="map" aria-label="Карта лабиринта, отряд, маршруты и ресурсы"></canvas>
                 <div class="map-tag"><b></b><span id="map-state">ОЖИДАНИЕ</span></div>
@@ -71,7 +95,7 @@
               <div class="legend">
                 <span><b class="dot our"></b>Отряд</span><span><b class="dot enemy"></b>Соперники</span
                 ><span><b class="dot coin"></b>Монеты</span><span><b class="dot portal"></b>Выход</span
-                ><span><b class="dot trap"></b>Ловушки</span>
+                ><span><b class="dot trap"></b>Ловушки</span><span><b class="cargo-dot">1</b>Монеты у мыши</span>
               </div>
               <div class="round-progress">
                 <div>
@@ -91,17 +115,34 @@
           <aside>
             <section class="panel">
               <div class="panel-head">
-                <h2><i data-i="sliders"></i>Автопилот</h2>
-                <span class="tiny-status" id="pilot-badge">—</span>
+                <h2><i data-i="squad"></i>Отряд на арене</h2>
+                <span id="squad-count" class="count"></span>
               </div>
-              <div class="settings">
-                <div class="field-label">Профиль стратегии</div>
-                <div class="modes" id="modes"></div>
-                <button class="waypoint" id="waypoint">
-                  <i data-i="pin"></i><span>Указать цель на карте</span>
-                </button>
-                <div id="operator-hint" aria-live="polite"></div>
+              <div id="squad" class="roster"></div>
+              <p class="roster-note" id="roster-note"></p>
+            </section>
+            <section class="panel">
+              <div class="panel-head"><h2 id="personal-heading">Выбранная мышь</h2>
+                <button class="small-btn" id="unit-focus" title="Показать мышь на карте" aria-label="Показать мышь на карте"><i data-i="scan"></i></button>
               </div>
+              <div id="mouse-detail" class="mouse-detail"></div>
+              <div class="personal-control" id="personal-control" hidden>
+                <label>Личный профиль<select id="unit-mode"></select></label>
+                <label>Личный приказ<select id="unit-command"></select></label>
+                <button class="btn" id="unit-waypoint"><i data-i="pin"></i><span>Личная точка</span></button>
+                <label class="manual-switch"><input type="checkbox" id="unit-manual"> Ручное управление</label>
+                <div id="manual-pad" hidden>
+                  <div class="step-buttons" aria-label="Шаг на одну клетку">
+                    <button data-direction="up" aria-label="Шаг вверх">↑</button>
+                    <button data-direction="left" aria-label="Шаг влево">←</button>
+                    <button data-direction="down" aria-label="Шаг вниз">↓</button>
+                    <button data-direction="right" aria-label="Шаг вправо">→</button>
+                  </div>
+                  <p class="control-note" id="manual-hint"></p>
+                </div>
+              </div>
+            </section>
+            <section class="panel">
               <details id="advanced-settings">
                 <summary>Настройки</summary>
                 <form id="live-form" class="connection-form">
@@ -130,18 +171,10 @@
                 </div>
               </details>
             </section>
-            <section class="panel">
-              <div class="panel-head">
-                <h2><i data-i="squad"></i>Состояние отряда</h2>
-                <span id="squad-count" class="count"></span>
-              </div>
-              <div id="squad" class="squad"></div>
-              <div id="mouse-detail" class="mouse-detail"></div>
               <div class="recall-row" id="recall-row" hidden>
                 <button id="recall" class="btn"><i data-i="reset"></i>Отозвать отряд</button
                 ><span class="muted">Груз будет потерян</span>
               </div>
-            </section>
           </aside>
         </div>
       </section>
@@ -163,14 +196,16 @@
         </p>
         <h3>Как читать арену</h3>
         <p>
-          Карта показывает клетки, разведанные отрядом, и объекты в его поле зрения. Нажмите на мышь в
-          панели отряда, чтобы увидеть её груз, здоровье и решение автопилота. Кнопка «Указать цель»
-          направляет разведчика на выбранную клетку. Когда остаётся до трёх мышей, доступен ручной отзыв.
+          Дважды нажмите на мышь в списке или на карте, чтобы приблизить её. Золотой значок рядом с мышью показывает монеты.
+          Мышь подбирает предмет в клетке, где закончила ход. Выйти можно и с пустым карманом.
+          Список показывает всех мышей, которых сервер выдал в этом походе, их груз и последнее решение.
         </p>
         <h3>Как управлять отрядом</h3>
         <p>
           Выберите игровой сервер и нажмите «Запустить автопилот». Первый запрос арены вводит отряд в раунд.
-          Профиль стратегии можно менять во время игры, а координаты выхода — в настройках автопилота.
+          Профиль и приказ в панели отряда общие. «Автопилот» снимает приказ. Личный приказ и личная точка
+          задаются в панели выбранной мыши. Два отдельных переключателя управляют строем и охраной носителя.
+          При ручном управлении мышь ждёт шаг стрелками, WASD или экранными кнопками. Отзыв доступен при 1–3 мышах.
         </p>
         <p>
           <a href="/GAME.md" target="_blank" rel="noopener">Полный разбор игры ↗</a> ·

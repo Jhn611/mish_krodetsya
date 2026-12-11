@@ -336,12 +336,13 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       visibleMice.push({ x, y, mouse });
     });
     drawCargo(visibleMice, selected, cell, w, h);
-    if (waypoint) {
-      const [x, y] = screen(...waypoint);
-      ctx.strokeStyle = '#ffc65a';
+    for (const [point, name, color] of [[waypoint, 'ОТРЯД', '#ffc65a'], [scene.personalWaypoint, 'ЛИЧНАЯ', '#9de3ff']]) {
+      if (!point) continue;
+      const [x, y] = screen(...point);
+      ctx.strokeStyle = color;
       ctx.lineWidth = 2;
       ctx.strokeRect(x - 5, y - 5, 10, 10);
-      label(x, y, 'ЦЕЛЬ', '#ffc65a');
+      label(x, y, name, color);
     }
   }
   function render(s) {

@@ -5,7 +5,7 @@ import { LiveSession } from './live.mjs';
 
 const freshPlanner = () => ({
   plan(arena) {
-    return { command: { roundId: arena.roundId, turnNo: arena.turnNo, mice: arena.mice.map(m => ({ id: m.id })) } };
+    return { command: { roundId: arena.roundId, turnNo: arena.turnNo, mice: arena.mice.map(m => ({ id: m.id, facing:'down' })) } };
   },
 });
 
@@ -92,7 +92,7 @@ test('skips a turn whose window closes before the next request slot and uses the
   const session = new LiveSession({ createPlanner: freshPlanner, transport: async (url, { body }) => {
     if (url.endsWith('/arena')) {
       n++;
-      return { status: 200, body: { roundId: 'active', turnNo: n, nextTurnIn: n === 1 ? 0.08 : 1.5 } };
+      return { status: 200, body: { roundId: 'active', turnNo: n, mice:[{id:'m'}], nextTurnIn: n === 1 ? 0.08 : 1.5 } };
     }
     posted.push(body.turnNo);
     return { status: 200, body: { code: 0 } };
@@ -135,7 +135,7 @@ test('active diagnostics time out before the next turn and leave both move windo
   const session = new LiveSession({ createPlanner: freshPlanner, transport: async (url, { signal, token }) => {
     assert.equal(token, 'active-token');
     paths.push(new URL(url).pathname);
-    if (url.endsWith('/arena')) return { status: 200, body: { roundId: 'r', turnNo: ++turnNo, nextTurnIn: 1.6 } };
+    if (url.endsWith('/arena')) return { status: 200, body: { roundId: 'r', turnNo: ++turnNo, mice:[{id:'m'}], nextTurnIn: 1.6 } };
     if (url.endsWith('/move')) return { status: 200, body: {} };
     await delay(5000, undefined, { signal });
     return { status: 200, body: [] };
@@ -298,4 +298,44 @@ test('an unavailable journal reports its failure while the live loop continues',
   assert.equal(session.snapshot().logFile, null);
   await until(() => session.snapshot().phase === 'error');
   assert.equal(requests, 1);
+});
+
+test('idle turns are journaled once and omit POST even inside a missed slot; single actions and recall still post', async t => {
+  const entries=[],posted=[],turns=[1,1,2,3,4,5,6,7,8];
+  const batches=[{mice:[]},{mice:[{id:'m'},{id:'n',path:[],equip:[]}]},
+    {mice:[{id:'m'},{id:'n',facing:'left'}]}, {mice:[{id:'m',heal:1}]},
+    {mice:[{id:'m',equip:['cap']}]},{mice:[{id:'m',path:[[1,2]]}]},
+    {mice:[{id:'m',target:'enemy',path:[[2,2]]}]},{mice:[],recall:true}];
+  const session=new LiveSession({
+    journalFactory:()=>({write:(type,row)=>entries.push({type,...row}),close() {}}),
+    createPlanner:()=>({plan(a){return {command:{roundId:'r',turnNo:a.turnNo,...batches[a.turnNo-1]},decisions:[{role:'wait'}]};}}),
+    transport:async(url,{body})=>{
+      if (url.endsWith('/move')) {posted.push(body);return {status:200,body:{code:0}};}
+      const turnNo=turns.shift();
+      if (!turnNo) return {status:403,body:{}};
+      return {status:200,body:{roundId:'r',turnNo,nextTurnIn:turnNo<=2 ? 0.03 : 0}};
+    },
+  });
+  t.after(()=>session.stop()); session.start({token:'fixture',environment:'test'});
+  await until(()=>!session.snapshot().running,9500);
+  assert.deepEqual(posted.map(c=>c.turnNo),[3,4,5,6,7,8]);
+  assert.deepEqual(posted[0].mice,batches[2].mice);
+  assert.equal(session.snapshot().missedDeadlines,0);
+  assert.equal(session.snapshot().movesSent,6);
+  assert.deepEqual(entries.filter(row=>row.type==='move.idle').map(r=>[r.turnNo,r.decisions[0].role]),[[1,'wait'],[2,'wait']]);
+});
+
+test('previous own positions and HP only compare neighboring turns of the same round',async t=>{
+  const seen=[];let reads=0;const sequence=[['r',1],['r',2],['r',2],['r',5],['s',0]];
+  const session=new LiveSession({createPlanner:()=>({plan:a=>({command:{roundId:a.roundId,turnNo:a.turnNo,mice:[]}})}),
+    transport:async()=>{
+      seen.push(structuredClone(session.snapshot().previousMice));
+      if (reads===sequence.length) return {status:403,body:{}};
+      const [roundId,turnNo]=sequence[reads++];
+      return {status:200,body:{roundId,turnNo,nextTurnIn:0.01,mice:[{id:'m',position:[reads,7],hp:100-reads,pocket:{coins:2}}]}};
+    }});
+  t.after(()=>session.stop());session.start({environment:'test',token:'fixture'});
+  await until(()=>!session.snapshot().running);
+  const prior=[{id:'m',position:[1,7],hp:99}];
+  assert.deepEqual(seen,[[],[],prior,prior,[],[]]);
 });

@@ -30,7 +30,7 @@ test('restore only static geometry to an equal or later turn of the original rou
 });
 
 async function runOneTurn(t, {lastView, environment = 'test', directory, turnNo = 25}) {
-  const arena = {roundId: 'round', turnNo, nextTurnIn: 30, cells: [[7, 8]], mice: [mouse('new', [7, 8])]};
+  const arena = {roundId: 'round', turnNo, nextTurnIn: 30, cells: [[7, 8],[8, 8]], mice: [mouse('new', [7, 8])]};
   let sent, journal;
   const posted = new Promise(resolve => { sent = resolve; });
   const session = new LiveSession({
@@ -85,5 +85,5 @@ test('journal restart carries survey into a second session and its next restored
 test('the live session rejects a seed from another environment before planning or journaling', {timeout: 4000}, async t => {
   const lastView = {environment: 'test', arena: {roundId: 'round', turnNo: 23}, plan: {known}};
   const {state} = await runOneTurn(t, {lastView, environment: 'prod'});
-  assert.deepEqual(state.plan.known, {cells: [[7, 8]], walls: [], exit: null});
+  assert.deepEqual(state.plan.known, {cells: [[7, 8],[8, 8]], walls: [], exit: null});
 });

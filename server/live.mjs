@@ -91,9 +91,13 @@ function captainRecall(arena, plan) {
   };
 }
 
+function hasAction(batch) {
+  return batch.recall === true || batch.mice.some(m => m.path?.length || m.facing || m.target || m.heal > 0 || m.equip?.length);
+}
+
 function blankState() {
   return {
-    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null, roster: [], pendingSteps: {},
+    running: false, phase: 'stopped', environment: null, options: {}, arena: null, previousMice: [], plan: null, roster: [], pendingSteps: {},
     lastError: null, log: [], logFile: null, logError: null, requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
   };
 }
@@ -189,6 +193,8 @@ export class LiveSession {
 
   queueStep(body) {
     const arena = this.#checkMouse(body);
+    if (this.#state.phase !== 'playing' || clock() >= this.#run.stepExpiresAt)
+      throw new Error('Нет свежего хода от жюри. Дождитесь обновления арены и повторите шаг.');
     const { mouseId, delta } = body;
     checkStep(delta);
     if (!Object.hasOwn(this.#state.options.mouseOrders || {}, mouseId) || !this.#state.options.mouseOrders[mouseId].manual)
@@ -364,6 +370,11 @@ export class LiveSession {
         const fresh = newMap || arena.turnNo !== old.turnNo;
         this.#state.arena = arena;
         if (fresh) {
+          // Allow the next scheduled poll a request slot. Repeated copies of
+          // the same frozen turn do not extend the lifetime of keyboard input.
+          run.stepExpiresAt = (deadline ?? receivedAt + 1500) + requestSpacing;
+          this.#state.previousMice = !newMap && arena.turnNo === old.turnNo + 1 ?
+            old.mice.map(({id, position, hp}) => ({id, position, hp})) : [];
           if (newMap) {
             const saved = this.#resumeMap;
             const checkpoint = !old && saved?.environment === run.environment && saved.roundId === arena.roundId &&
@@ -424,8 +435,8 @@ export class LiveSession {
         }
         this.#state.phase = 'playing';
         const key = JSON.stringify([this.#state.environment, arena.roundId, arena.turnNo]);
-        let missed = key !== this.#lastAttempt;
-        if (key !== this.#lastAttempt && (deadline === null || this.#nextRequestAt < deadline)) {
+        let missed = false;
+        if (key !== this.#lastAttempt) {
           // Plan during the mandatory GET/POST gap. The next plan picks up operator edits.
           operation = 'plan';
           const plan = run.planner.plan(arena, { ...this.#state.options, manualSteps });
@@ -434,26 +445,31 @@ export class LiveSession {
             throw new Error('Планировщик вернул команду для другой арены или хода.');
           }
           this.#state.plan = run.recall ? captainRecall(arena, plan) : plan;
-          await this.#slot(signal);
-          if (deadline === null || clock() < deadline) {
+          const slotAvailable = deadline === null || this.#nextRequestAt < deadline;
+          if (slotAvailable) await this.#slot(signal);
+          // The captain can replace a plan with a recall during the rate limit gap.
+          const { command: batch, decisions } = this.#state.plan;
+          const activeBatch = hasAction(batch);
+          missed = activeBatch && (!slotAvailable || (deadline !== null && clock() >= deadline));
+          if (!missed) {
             operation = 'move';
             // A network timeout can occur after the jury has accepted the batch.
             // Mark the turn before sending and always read the arena again on failure.
             this.#lastAttempt = key;
-            missed = false;
             if (run.recall) {
               // requestRecall can arrive while waiting for the POST slot.
               // Consume it before sending, even if the acknowledgement gets lost.
               run.recall.sentTurn = arena.turnNo;
               this.#log('info', 'Отправлен отзыв по команде капитана.');
             }
-            const { command: batch, decisions } = this.#state.plan;
             for (const id of Object.keys(manualSteps)) {
               if (this.#state.pendingSteps[id]?.turnNo === arena.turnNo) delete this.#state.pendingSteps[id];
             }
-            this.#record(run, 'move.send', { command: batch, decisions: decisions ?? [] });
-            await this.#request(run, '/api/move', batch);
-            this.#state.movesSent++;
+            this.#record(run, activeBatch ? 'move.send' : 'move.idle', { command: batch, decisions: decisions ?? [] });
+            if (activeBatch) {
+              await this.#request(run, '/api/move', batch);
+              this.#state.movesSent++;
+            }
             this.#state.lastError = null;
           }
         }

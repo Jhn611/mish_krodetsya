@@ -17,7 +17,8 @@ test('a personal step lasts one observed turn and individual instructions expire
   const createPlanner = () => ({
     plan(arena, options) {
       plans.push({ turn:arena.turnNo, options:structuredClone(options) });
-      return { command:{ roundId:arena.roundId, turnNo:arena.turnNo, mice:[] } };
+      return { command:{ roundId:arena.roundId, turnNo:arena.turnNo,
+        mice:arena.mice.map(({id}) => options.manualSteps[id] ? {id,path:[options.manualSteps[id]]} : {id}) } };
     },
   });
   const session = new LiveSession({createPlanner, transport:async url => {
@@ -47,4 +48,26 @@ test('a personal step lasts one observed turn and individual instructions expire
   assert.deepEqual(session.snapshot().options, {command:'coins',formation:true,mouseOrders:{b:{command:'gather'}}});
   assert.deepEqual(session.snapshot().pendingSteps, {});
   assert.throws(() => session.queueStep({...context,delta:[1,0]}));
+});
+
+test('manual input rejects a frozen snapshot and a retry without adding a step to the queue',async t=>{
+  let reads=0,fail=false;
+  const session=new LiveSession({createPlanner:()=>({plan:a=>({command:{roundId:a.roundId,turnNo:a.turnNo,mice:[{id:'a'}]}})}),
+    transport:async url=>{
+      assert.ok(url.endsWith('/arena'));
+      reads++;
+      if (fail) return {status:502,body:{}};
+      return {status:200,body:{roundId:'r',turnNo:4,nextTurnIn:0.01,mice:[{id:'a'}]}};
+    }});
+  t.after(()=>session.stop());session.start({environment:'test',token:'fixture'});
+  const until=async f=>{const until=Date.now()+3000;while(!f()){assert.ok(Date.now()<until);await delay(12);}};
+  await until(()=>session.snapshot().phase==='playing');
+  const context={roundId:'r',turnNo:4,mouseId:'a'};
+  session.updateMouse({...context,manual:true});
+  await until(()=>reads>=3);
+  const step=()=>session.queueStep({...context,delta:[1,0]});
+  assert.throws(step,/свежего хода/);
+  fail=true;await until(()=>session.snapshot().phase==='retrying');
+  assert.throws(step,/свежего хода/);
+  assert.deepEqual(session.snapshot().pendingSteps,{});
 });

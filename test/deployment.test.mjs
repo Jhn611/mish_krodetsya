@@ -29,7 +29,8 @@ test('a deployment starts idle, and jury requests use the configured token or an
     req.resume();
     res.setHeader('content-type', 'application/json');
     if (req.url === '/api/rounds') res.end(JSON.stringify({ rounds: [] }));
-    else if (req.url === '/api/arena') res.end(JSON.stringify({ roundId: 'fixture-' + who, turnNo: 1, nextTurnIn: 10 }));
+    else if (req.url === '/api/arena') res.end(JSON.stringify({ roundId: 'fixture-' + who, turnNo: 1, nextTurnIn: 10,
+      mice:[{id:'m',position:[0,0],hp:100,facing:'right'}], cells:[[0,0],[1,0]], coins:[[1,0,1]] }));
     else if (req.url === '/api/move') res.end('{}');
     else { res.statusCode = 404; res.end('{}'); }
   });

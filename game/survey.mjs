@@ -77,7 +77,10 @@ export class Survey {
       const event=(arena.trapEvents || []).find(e=>e.mouseId===m.mouseId && ['hatch','ball'].includes(e.type));
       // The jury can report a nonfatal hit only in moves, without a trap type.
       // Its location matters to the whole squad before the first fatal return.
-      if (m.reason!=='trap' && !(m.alive===false && event)) continue;
+      if (m.reason!=='trap' && !event) continue;
+      // Identified nonfatal hits already use the hatch timer or the moving
+      // ball prediction. A second ban would outlast that specific evidence.
+      if (event && m.alive!==false) continue;
       const pos=event?.position || m.position;
       if (!Array.isArray(pos) || !Number.isSafeInteger(pos[0]) || !Number.isSafeInteger(pos[1])) continue;
       const k=key(pos), previous=this.trapHits.get(k);

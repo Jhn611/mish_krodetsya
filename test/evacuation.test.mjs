@@ -65,6 +65,21 @@ test('three separated peripheral starts estimate the centre without knowing the 
   assert.equal(spawnCenter([[0,0],[30,1],[60,0]]),null);
 });
 
+test('a typed nonfatal hatch hit follows its normal risk policy on the only path to a known exit', () => {
+  const p=createPlanner(), cells=Array.from({length:6},(_,x)=>[x,0]);
+  const own={...mouse,id:'returning',position:cells[0],hp:100};
+  const arena={roundId:'typed-hatch',cells,mice:[own],
+    walls:[...cells.flatMap(([x])=>[[x,1],[x,-1]]),[-1,0],[6,0]]};
+  const options={mode:'evacuate',exit:cells[5]};
+  const hit={mouseId:'scout',position:cells[2]};
+  p.plan({...arena,turnNo:10,trapEvents:[{...hit,type:'hatch'}],
+    moves:[{...hit,reason:'trap',alive:true,action:'move'}]},options);
+  const healthy=p.plan({...arena,turnNo:17},options);
+  assert.deepEqual(healthy.command.mice[0].path,cells.slice(1));
+  const wounded=p.plan({...arena,turnNo:18,mice:[{...own,hp:50}]},options);
+  assert.ok(!wounded.command.mice[0].path?.some(pos=>String(pos)===String(hit.position)));
+});
+
 test('a returning mouse picks a pile only when it can arrive on the same turn', () => {
   const cells=Array.from({length:10},(_,i)=>[i,0]);
   const own={...mouse,position:cells[0],pocket:{coins:2}};

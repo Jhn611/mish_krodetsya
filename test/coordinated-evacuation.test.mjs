@@ -23,6 +23,38 @@ test('scouts sharing a junction reserve distinct real corridors even when their 
   for (const d of next.decisions) assert.equal(d.target[1],targets.get(d.id)[1]);
 });
 
+test('scouts on a known ring take a nearby inward branch over a long tangential branch', () => {
+  // Reproduce the directions and approximate branch lengths visible on turn 633.
+  // Both ends lead into fog. The longer leg improves x+y but increases the radius.
+  const start=[798,469], tangent=[804,418], inward=[788,473];
+  const cells=[...Array.from({length:17},(_,i)=>[788+i,469]),
+    ...Array.from({length:51},(_,i)=>[804,468-i]),
+    ...Array.from({length:4},(_,i)=>[788,470+i])];
+  const walls=border(cells,[[804,417],[787,473]]);
+  const known={cells,walls,spawnSites:[[810,412],[410,812],[10,412]]};
+  const arena={roundId:'circular',turnNo:633,mice:[mouse('scout',start)],cells,walls};
+  for (const options of [{mode:'evacuate'},{mode:'balanced',command:'escape'}]) {
+    const plan=createPlanner({roundId:arena.roundId,turnNo:632,known}).plan(arena,options);
+    assert.deepEqual(plan.known.rings.center,[410,412]);
+    assert.notDeepEqual(plan.decisions[0].target,tangent);
+    assert.deepEqual(plan.decisions[0].target,inward);
+    assert.deepEqual(plan.command.mice[0].path[0],[797,469]);
+  }
+});
+
+test('on the outer ring a short reachable inward branch earns a detour past a nearer side opening', () => {
+  const start=[798,469], branch=[791,474];
+  // A scout can look sideways after one step or reach a fresh inward opening
+  // in fourteen steps. Its walk distance remains part of the ranking.
+  const cells=[start,[798,470],[798,471],[798,472],[798,473],[798,474],[798,475],
+    ...Array.from({length:7},(_,i)=>[797-i,475]),branch];
+  const walls=border(cells,[[797,470],[790,474]]);
+  const known={cells,walls,spawnSites:[[810,412],[410,812],[10,412]]};
+  const arena={roundId:'side-opening',turnNo:633,mice:[mouse('scout',start)],cells,walls};
+  const plan=createPlanner({roundId:arena.roundId,turnNo:632,known}).plan(arena,{command:'escape'});
+  assert.deepEqual(plan.decisions[0].target,branch);
+});
+
 test('observed dead-end corridors are pruned back to a branch with fog, which stays eligible', () => {
   const nodes=[[1],[0,2,3],[1],[1,4],[3]].map((near,i)=>({i,pos:[i,0],near,unknown:i===0 || i===2 ? 1 : 0,stops:0}));
   const survey=new Survey();

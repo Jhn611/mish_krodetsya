@@ -3,6 +3,7 @@ import {searchAim,establishedPassage,protectivePickup} from './survey.mjs';
 const directions = [[0,-1],[1,0],[0,1],[-1,0]];
 const headings = ['up','right','down','left'];
 const distance = (a,b) => Math.abs(a[0]-b[0]) + Math.abs(a[1]-b[1]);
+const radius = (p,center) => Math.hypot(p[0]-center[0],p[1]-center[1]);
 
 // Spawn zones lie on the rim. Fit a circle only when the observed starts span
 // different sides; nearby or nearly collinear samples give unstable centres.
@@ -25,14 +26,14 @@ export function spawnCenter(sites) {
 
 // Evaluate only reachable, observed floor. A frontier can require a turn in
 // place. Revisiting that heading cannot reveal anything until the map changes.
-export function opening(atlas,n,goal) {
+export function opening(atlas,n,goal,range=distance) {
   if (!n.unknown) return null;
   let best=null;
   for (let i=0;i<4;i++) {
     if (n.near[i]>=0 || (n.looked & (1<<i))) continue;
     const p=[n.pos[0]+directions[i][0], n.pos[1]+directions[i][1]];
     if (atlas.wallSet.has(p.join(',')) || atlas.spawns.has(p.join(','))) continue;
-    const remaining=distance(p,goal);
+    const remaining=range(p,goal);
     if (!best || remaining < best.remaining) best={facing:headings[i],remaining};
   }
   return best;
@@ -60,7 +61,13 @@ export function evacuationGoal(c,m,start) {
     const passage=establishedPassage(c,m);
     if (passage) return passage;
   }
-  const initial=distance(start.pos,aim);
+  // Along a circle the Manhattan distance can fall for dozens of steps while
+  // the mouse moves farther from the centre. Only the approach uses maze steps.
+  // If the two rings fit within the existing three-move shortcut budget,
+  // local frontier search can cover that gap without a ring-scale heading.
+  const searchRings=c.survey && c.rings && !exit && c.rings.outer.radius-c.rings.inner.radius>speed*3;
+  const range=searchRings ? radius : distance;
+  const initial=range(start.pos,aim);
   let best=null, viaField=null;
   for (let j=0;j<search.length;j++) {
     const id=search.queue[j], n=atlas.nodes[id], length=search.dist[id];
@@ -72,10 +79,10 @@ export function evacuationGoal(c,m,start) {
       }
     }
     if (urgent || claimed.has(id) || (n.i !== start.i && c.blocked?.has(n.pos.join(',')))) continue;
-    const remaining=distance(n.pos,aim);
+    const remaining=range(n.pos,aim);
     const probe=!exit && !n.stops && remaining <= Math.max(speed*2,Math.floor(initial/8)) &&
       (!c.survey?.closed[id] || remaining<=speed);
-    const open=opening(atlas,n,aim);
+    const open=opening(atlas,n,aim,range);
     if (!open && !probe) continue;
     const progress=initial-remaining;
     if (knownRoute && (!open || length > speed*3 || progress < 0 || open.remaining>=remaining ||
@@ -86,6 +93,9 @@ export function evacuationGoal(c,m,start) {
     // centre inferred from partial geometry. Still charge the entire approach.
     const weight=exit && !knownRoute ? 2.7 : 1.35;
     let cost=length + (open && !probe ? open.remaining+1 : remaining)*weight;
+    // Give a short inward branch a chance against side openings on the ring.
+    // Cap the extra benefit at two moves so a distant lead cannot dominate.
+    if (searchRings) cost-=weight*Math.min(speed*2,Math.max(0,progress));
     cost += Math.min(n.stops,4)*speed*0.6;
     if (!probe && open.remaining>remaining) cost+=speed;
     if (probe && remaining <= speed) cost-=speed*2;

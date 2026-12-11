@@ -36,7 +36,7 @@ let sim,
   localArena,
   localPlan,
   live = {},
-  source = 'local',
+  source = 'live',
   tab = 'arena';
 let playing = false,
   timer = null,
@@ -225,6 +225,7 @@ function updateLiveForms() {
   if (live.environment) $('live-env').value = live.environment;
 }
 function gotLive(state) {
+  const firstState = !live.phase;
   const started = state.running && !live.running;
   const newRound = state.arena?.roundId && previousRound && state.arena.roundId !== previousRound;
   if (state.arena) previousRound = state.arena.roundId;
@@ -239,6 +240,7 @@ function gotLive(state) {
     map.fit();
     updateLiveForms();
   }
+  if (firstState && !started) updateLiveForms();
   if (newRound) {
     updateLiveForms();
     slots = [];
@@ -289,7 +291,7 @@ function updateOption(part) {
 }
 function current() {
   if (source === 'live') {
-    const arena = live.arena || { mice: [], enemy: [], cells: [], walls: [], turnNo: 0 };
+    const arena = live.arena || {};
     return {
       arena,
       plan: live.plan,
@@ -311,7 +313,7 @@ function current() {
 function renderMetrics(s, mice) {
   const stats = [
     ['Очки команды', s.score, 'trophy', '#ffca65', '#332d22', ''],
-    ['Мыши в строю', mice.length, 'mouse', '#77dfc1', '#22312d', ' / 10'],
+    ['Мыши в строю', mice?.length, 'mouse', '#77dfc1', '#22312d', ' / 10'],
     ['Сдано монет', s.banked, 'coins', '#b49afb', '#2c2838', ''],
     ['Потери отряда', s.lost, 'loss', '#f08891', '#34272c', ''],
   ];
@@ -323,6 +325,12 @@ function renderMetrics(s, mice) {
     .join('');
 }
 function renderSquad(arena, plan) {
+  if (!arena.roundId) {
+    $('squad-count').textContent = '—';
+    $('squad').replaceChildren();
+    $('mouse-detail').textContent = 'Ожидание данных арены.';
+    return;
+  }
   const mice = arena.mice || [];
   const generation = source + '|' + (arena.roundId || '');
   if (
@@ -354,24 +362,23 @@ function renderSquad(arena, plan) {
       : 'Ожидание появления отряда.';
 }
 function render() {
-  if (!sim) return;
   const { arena, plan, opts, stats, events, isLive } = current();
   const active = isLive ? live.running : playing;
+  const snapshot = isLive && arena.roundId && !live.running;
   document.body.classList.toggle('live-mode', isLive);
   $('env-badge').innerHTML =
-    '<b></b>' + (!isLive ? 'Локально' : live.environment === 'prod' ? 'Турнирный сервер' : 'Тестовый сервер');
+    '<b></b>' + (!isLive ? 'Тренажёр' : live.environment === 'prod' ? 'Турнирный сервер' :
+      live.environment === 'test' ? 'Тестовый сервер' : 'Арена жюри');
   $('round-sub').innerHTML = isLive
-    ? `Сервер жюри <span class="sep">/</span> ${esc(arena.roundId || 'Ожидание арены')} <span class="sep">/</span> <a href="https://gamethon.datsteam.dev/datsescape/stats" target="_blank" rel="noopener">Турнирная статистика ↗</a>`
+    ? `${snapshot ? 'Последний полученный ход' : 'Сервер жюри'} <span class="sep">/</span> ${esc(arena.roundId || 'Ожидание арены')} <span class="sep">/</span> <a href="https://gamethon.datsteam.dev/datsescape/stats" target="_blank" rel="noopener">Турнирная статистика ↗</a>`
     : `Локальная симуляция <span class="sep">/</span> Карта <span class="mono">#${String(local.seed).padStart(4, '0')}</span><span class="sep">/</span>${local.centerKnown ? 'Выход задан' : 'Поиск выхода'}`;
   $('step').hidden = isLive;
   $('step').disabled = !isLive && sim.done;
   buttonLabel(
     $('play'),
-    isLive ? (live.running ? 'plug' : 'reset') : playing ? 'pause' : sim.done ? 'reset' : 'play',
+    isLive ? 'plug' : playing ? 'pause' : sim.done ? 'reset' : 'play',
     isLive
-      ? live.running
-        ? 'К подключению'
-        : 'К симуляции'
+      ? 'К подключению'
       : playing
         ? 'Пауза'
         : sim.done
@@ -381,21 +388,21 @@ function render() {
   $('map-state').textContent = isLive
     ? !localAvailable
       ? 'НЕТ СВЯЗИ'
-      : (phaseNames[live.phase] || 'Ожидание').toUpperCase()
+      : snapshot ? 'СНИМОК' : (phaseNames[live.phase] || 'Ожидание').toUpperCase()
     : playing
       ? 'В ИГРЕ'
       : sim.done
         ? 'ЗАВЕРШЕНО'
         : 'ПАУЗА';
   $('map-size').textContent = isLive ? 'ОБЗОР ОТРЯДА' : world.width + ' × ' + world.height;
-  $('pilot-badge').textContent = active ? 'АКТИВЕН' : sim.done && !isLive ? 'ФИНИШ' : 'ГОТОВ';
+  $('pilot-badge').textContent = active ? 'АКТИВЕН' : isLive ? live.phase ? 'ОСТАНОВЛЕН' : '—' : sim.done ? 'ФИНИШ' : 'ГОТОВ';
   $('pilot-badge').classList.toggle('on', Boolean(active));
   $('map-view').disabled = isLive;
   $('map-view').querySelector('span').textContent = !isLive && full ? 'Вся карта' : 'Обзор отряда';
-  const limit = isLive ? opts.turnLimit || 900 : local.limit;
-  $('turn-counter').textContent = num(arena.turnNo) + ' / ' + num(limit);
-  $('turn-progress').style.width = 100 * Math.min(1, (arena.turnNo || 0) / limit) + '%';
-  renderMetrics(stats, arena.mice || []);
+  $('turn-counter').textContent = isLive ? num(arena.turnNo) : num(arena.turnNo) + ' / ' + num(local.limit);
+  $('turn-progress').parentElement.hidden = isLive;
+  if (!isLive) $('turn-progress').style.width = 100 * Math.min(1, arena.turnNo / local.limit) + '%';
+  renderMetrics(stats, arena.roundId ? arena.mice || [] : null);
   for (const b of $('modes').children) {
     b.classList.toggle('selected', b.dataset.mode === (opts.mode || 'balanced'));
     b.setAttribute('aria-pressed', b.classList.contains('selected'));
@@ -475,7 +482,7 @@ const map = createMap(
 );
 
 hydrate();
-setupLab((settings) => {
+function openTraining(settings) {
   if (live.running) {
     feedback('Для разбора в арене сначала остановите сетевой автопилот.');
     return;
@@ -489,7 +496,18 @@ setupLab((settings) => {
   $('sim-center').checked = settings.centerKnown;
   reset(settings.seed);
   linkTab('arena');
+}
+setupLab(openTraining);
+$('open-training').onclick = () => openTraining({
+  mode: local.mode, turns: local.limit, centerKnown: local.centerKnown, seed: local.seed,
 });
+$('show-official').onclick = () => {
+  pause();
+  source = 'live';
+  marking = false;
+  map.fit();
+  render();
+};
 $('modes').innerHTML = Object.entries(modes)
   .map(
     ([key, [name, sub]]) =>
@@ -553,16 +571,7 @@ $('play').onclick = () => {
     play();
     return;
   }
-  if (live.running) {
-    linkTab('live');
-    return;
-  }
-  source = 'local';
-  marking = false;
-  selected = null;
-  slots = [];
-  map.fit();
-  render();
+  linkTab('live');
 };
 $('step').onclick = () => {
   pause();
@@ -654,7 +663,6 @@ for (const resource of ['rounds', 'logs'])
       diagnosticResource = null;
     }
   };
-reset(42);
 linkTab(location.hash.slice(1), false);
 renderLive();
 void sync();

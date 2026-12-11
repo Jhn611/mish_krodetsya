@@ -8,7 +8,7 @@
     <link rel="icon" href="/public/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/public/style.css" />
   </head>
-  <body>
+  <body class="live-mode">
     <header class="top">
       <div class="top-inner">
         <a class="brand" href="#arena" aria-label="DatsEscape, арена"
@@ -20,7 +20,7 @@
           <button data-tab="live"><i data-i="plug"></i>Подключение</button>
         </nav>
         <div class="top-right">
-          <span class="status" id="env-badge"><b></b>Локально</span
+          <span class="status" id="env-badge"><b></b>Арена жюри</span
           ><button id="help" class="icon-btn" title="Справка по игре" aria-label="Справка по игре">
             <i data-i="book"></i>
           </button>
@@ -33,11 +33,12 @@
           <div>
             <div class="crumb"><span class="signal">▮▮▮</span> ТАКТИЧЕСКАЯ КОНСОЛЬ</div>
             <h1>Центр управления</h1>
-            <p id="round-sub">Локальная симуляция</p>
+            <p id="round-sub">Ожидание арены</p>
           </div>
           <div class="actions">
-            <button class="btn" id="step"><i data-i="step"></i>Один ход</button
-            ><button id="play" class="btn primary"><i data-i="play"></i>Запустить</button>
+            <button class="btn local-only" id="show-official"><i data-i="radar"></i>Арена жюри</button>
+            <button class="btn" id="step" hidden><i data-i="step"></i>Один ход</button
+            ><button id="play" class="btn primary"><i data-i="plug"></i>К подключению</button>
           </div>
         </div>
         <div class="metrics" id="metrics"></div>
@@ -61,7 +62,7 @@
               </div>
               <div class="map-stage" id="map-stage">
                 <canvas id="map" aria-label="Карта лабиринта, отряд, маршруты и ресурсы"></canvas>
-                <div class="map-tag"><b></b><span id="map-state">ПАУЗА</span></div>
+                <div class="map-tag"><b></b><span id="map-state">ОЖИДАНИЕ</span></div>
                 <div class="map-topright" id="map-size"></div>
                 <div class="map-coords" id="coords">X — &nbsp; Y —</div>
                 <div class="zoom">
@@ -153,6 +154,7 @@
             <h1>Испытания</h1>
             <p>Сравнение двух стратегий на одинаковых картах и при одинаковом лимите ходов.</p>
           </div>
+          <button class="btn" id="open-training"><i data-i="radar"></i>Открыть тренажёр</button>
         </div>
         <section class="panel">
           <div class="panel-head">

@@ -1,14 +1,63 @@
 const key = (x, y) => x + ',' + y;
 const facingAngle = { up: -Math.PI / 2, down: Math.PI / 2, left: Math.PI, right: 0 };
+const normalCell = 8;
+const maxCell = 128;
+const focusedCell = 32;
+const isPresent = (mouse) => mouse?.alive !== false && mouse?.hp !== 0 &&
+  Number.isFinite(mouse?.position?.[0]) && Number.isFinite(mouse.position[1]);
+
 export function createMap(canvas, onCell, onCoordinates, onZoom) {
   const ctx = canvas.getContext('2d');
-  let scene,
-    frame,
-    transform,
-    zoom = 1,
-    pan = [0, 0],
-    drag = null;
+  let scene, frame, camera, bounds, drag, lastTap;
+  let fitRequested = false;
   const tiles = new Map();
+  function updateTerrain({ arena, known, world, full }) {
+    tiles.clear();
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+    const add = (x, y, type) => {
+      tiles.set(key(x, y), [x, y, type]);
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+    };
+    if (full && world) {
+      for (let y = 0; y < world.height; y++)
+        for (let x = 0; x < world.width; x++) {
+          const t = world.terrain[y][x];
+          if (t !== ' ') add(x, y, t);
+        }
+    } else {
+      for (const [x, y] of known?.cells || arena.cells || []) add(x, y, '.');
+      for (const [x, y] of known?.walls || arena.walls || []) add(x, y, '#');
+      for (const mouse of arena.mice || []) if (isPresent(mouse)) add(...mouse.position, '.');
+    }
+    bounds = world ? { minX: 0, minY: 0, maxX: world.width - 1, maxY: world.height - 1 } :
+      tiles.size ? { minX, minY, maxX, maxY } : null;
+  }
+  function fitScale() {
+    return Math.min((canvas.clientWidth - 32) / Math.max(1, bounds.maxX - bounds.minX + 1),
+      (canvas.clientHeight - 32) / Math.max(1, bounds.maxY - bounds.minY + 1), maxCell);
+  }
+  function setCamera(x, y, cell) {
+    const previous = camera?.cell;
+    camera = { x, y, cell };
+    if (previous !== cell) onZoom(cell / normalCell, cell);
+  }
+  function initCamera() {
+    if (!bounds || canvas.clientWidth <= 32 || canvas.clientHeight <= 32) return;
+    if (camera && !fitRequested) return;
+    const scale = fitScale();
+    const squad = scene.arena.mice || [];
+    const first = squad.find(m => m.id === scene.selected && isPresent(m)) || squad.find(isPresent);
+    if (!fitRequested && first && scale < 12) {
+      setCamera(...first.position, 12);
+    } else {
+      const cell = fitRequested ? scale : Math.min(scale, focusedCell);
+      setCamera((bounds.minX + bounds.maxX) / 2, (bounds.minY + bounds.maxY) / 2, cell);
+    }
+    fitRequested = false;
+  }
   function polygon(points, fill, stroke) {
     ctx.beginPath();
     ctx.moveTo(...points[0]);
@@ -88,6 +137,52 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     line(ex, ey, ex + (flip ? -length : length), ey, color, 0.8);
     textAt(s, ex + (flip ? -3 : 3), ey - 4, color, flip ? 'right' : 'left', 8.5);
   }
+  function drawCargo(squad, selected, cell, w, h) {
+    const radius = Math.max(2, Math.min(11, cell * 0.4));
+    const occupied = squad.map(({ x, y }) => [x - radius, y - radius, x + radius, y + radius]);
+    // Reserve the first readable label for the operator's selected mouse.
+    squad.sort((a, b) => Number(b.mouse.id === selected) - Number(a.mouse.id === selected));
+    for (const { x, y, mouse } of squad) {
+      const coins = mouse.pocket?.coins || 0;
+      const entries = [];
+      if (coins) entries.push(['coins', coins]);
+      if (mouse.id === selected && cell >= 24) {
+        if (mouse.pocket?.cheese) entries.push(['cheese', mouse.pocket.cheese]);
+        const gear = Object.values(mouse.equipment || {}).filter(v => Number(v) > 0).length;
+        if (gear) entries.push(['gear', gear]);
+      }
+      if (!entries.length) continue;
+      const width = 4 + entries.reduce((sum, [, n]) => sum + 13 + String(n).length * 6, 0);
+      const offset = radius + 2;
+      const candidates = [
+        [x + offset, y - offset - 14], [x - offset - width, y - offset - 14],
+        [x + offset, y + offset], [x - offset - width, y + offset],
+      ];
+      const placement = cell >= 12 && candidates.find(([l, t]) =>
+        l >= 0 && t >= 0 && l + width <= w && t + 14 <= h &&
+        occupied.every(([x1, y1, x2, y2]) => l + width <= x1 || l >= x2 || t + 14 <= y1 || t >= y2));
+      if (!placement) {
+        if (coins) {
+          dot(x + radius * 0.65, y - radius, 2.9, '#362a17');
+          dot(x + radius * 0.65, y - radius, 2, '#ffcc64');
+        }
+        continue;
+      }
+      const [left, top] = placement;
+      occupied.push([left, top, left + width, top + 14]);
+      line(x, y, left > x ? left : left + width, top + 7, '#c5ba8f', 0.8);
+      rect(left, top, width, 14, '#131a1f');
+      let xIcon = left + 6;
+      const yIcon = top + 7;
+      for (const [type, amount] of entries) {
+        if (type === 'coins') dot(xIcon, yIcon, 3.2, '#ffca5b');
+        if (type === 'cheese') polygon([[xIcon - 4, yIcon + 3], [xIcon, yIcon - 3], [xIcon + 4, yIcon + 3]], '#d8a468');
+        if (type === 'gear') rect(xIcon - 3, yIcon - 3, 6, 6, '#99abbc');
+        textAt(String(amount), xIcon + 6, top + 10.5, '#f2f1e5', 'left', 10);
+        xIcon += 13 + String(amount).length * 6;
+      }
+    }
+  }
   function draw() {
     frame = null;
     const w = canvas.clientWidth,
@@ -112,48 +207,17 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       }
     if (!scene) return;
     const { world, arena, known, full, selected, plan, waypoint } = scene;
-    tiles.clear();
-    if (full && world) {
-      for (let y = 0; y < world.height; y++)
-        for (let x = 0; x < world.width; x++) {
-          const t = world.terrain[y][x];
-          if (t !== ' ') tiles.set(key(x, y), [x, y, t]);
-        }
-    } else {
-      for (const [x, y] of known?.cells || arena.cells || []) tiles.set(key(x, y), [x, y, '.']);
-      for (const [x, y] of known?.walls || arena.walls || []) tiles.set(key(x, y), [x, y, '#']);
-      for (const m of arena.mice || []) tiles.set(key(...m.position), [...m.position, '.']);
-    }
-    if (!tiles.size) {
-      transform = null;
+    initCamera();
+    if (!tiles.size || !camera) {
       textAt('Ожидание обзора арены', w / 2, h / 2, '#a7b0ba', 'center', 13);
       return;
     }
-    // Local views keep the same frame when switching fog of war. API coordinates may be offset.
-    let minX = 0,
-      minY = 0,
-      maxX = world?.width - 1,
-      maxY = world?.height - 1;
-    if (!world) {
-      minX = minY = Infinity;
-      maxX = maxY = -Infinity;
-      for (const [x, y] of tiles.values()) {
-        minX = Math.min(minX, x);
-        maxX = Math.max(maxX, x);
-        minY = Math.min(minY, y);
-        maxY = Math.max(maxY, y);
-      }
-    }
-    const cell =
-      Math.min((w - 36) / Math.max(10, maxX - minX + 1), (h - 32) / Math.max(10, maxY - minY + 1)) * zoom;
+    const cell = camera.cell;
     const half = cell / 2;
-    const ox = w / 2 - ((minX + maxX) / 2) * cell + pan[0];
-    const oy = h / 2 - ((minY + maxY) / 2) * cell + pan[1];
-    const screen = (x, y) => [ox + x * cell, oy + y * cell];
-    transform = { cell, ox, oy };
-    for (const [x, y, t] of tiles.values()) {
+    const screen = (x, y) => [w / 2 + (x - camera.x) * cell, h / 2 + (y - camera.y) * cell];
+    const drawTile = ([x, y, t]) => {
       const [cx, cy] = screen(x, y);
-      if (cx < -half || cx > w + half || cy < -half || cy > h + half) continue;
+      if (cx < -half || cx > w + half || cy < -half || cy > h + half) return;
       const color = t === '#' ? '#738291' : t === 'S' ? '#244b48' : t === 'E' ? '#675489' : '#26323b';
       const left = Math.round((cx - half) * dpr) / dpr,
         top = Math.round((cy - half) * dpr) / dpr;
@@ -164,6 +228,18 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
         line(left, top, right, top, '#b0d7eb22', 0.65);
         line(left, top, left, bottom, '#b0d7eb22', 0.65);
       }
+    };
+    const leftCell = Math.round(camera.x - w / (cell * 2));
+    const topCell = Math.round(camera.y - h / (cell * 2));
+    const cols = Math.ceil(w / cell) + 1, rows = Math.ceil(h / cell) + 1;
+    if (cols * rows < tiles.size) {
+      for (let y = topCell; y < topCell + rows; y++)
+        for (let x = leftCell; x < leftCell + cols; x++) {
+          const tile = tiles.get(key(x, y));
+          if (tile) drawTile(tile);
+        }
+    } else {
+      for (const tile of tiles.values()) drawTile(tile);
     }
     const data = full && world ? world : arena;
     const drawPoints = (groups, cb) => {
@@ -236,10 +312,10 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
         ],
         '#c6a7ff',
       );
-      label(x, y, 'ВЫХОД', '#d5b9ff');
+      if (cell >= 6) label(x, y, 'ВЫХОД', '#d5b9ff');
     }
     for (const m of arena.mice || []) {
-      if (m.id !== selected) continue;
+      if (m.id !== selected || !isPresent(m)) continue;
       const d = plan?.decisions?.find((d) => d.id === m.id);
       if (d?.path?.length) {
         ctx.save();
@@ -254,12 +330,12 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       }
     }
     drawPoints(data.enemy, (x, y, m) => drawMouse(x, y, cell, m, true, selected));
-    drawPoints(arena.mice, (x, y, m) => drawMouse(x, y, cell, m, false, selected));
-    const pick = arena.mice?.find((m) => m.id === selected) || arena.mice?.[0];
-    if (pick) {
-      const [x, y] = screen(...pick.position);
-      label(x, y, 'ОТРЯД', '#93f4d9', x > w * 0.55);
-    }
+    const visibleMice = [];
+    drawPoints(arena.mice?.filter(isPresent), (x, y, mouse) => {
+      drawMouse(x, y, cell, mouse, false, selected);
+      visibleMice.push({ x, y, mouse });
+    });
+    drawCargo(visibleMice, selected, cell, w, h);
     if (waypoint) {
       const [x, y] = screen(...waypoint);
       ctx.strokeStyle = '#ffc65a';
@@ -269,70 +345,115 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     }
   }
   function render(s) {
-    if (s) scene = s;
+    if (s) {
+      if (s.arena.roundId !== scene?.arena.roundId) {
+        camera = drag = lastTap = null;
+        fitRequested = false;
+      }
+      if (s.known !== scene?.known || s.arena !== scene?.arena ||
+          s.world !== scene?.world || s.full !== scene?.full) updateTerrain(s);
+      scene = s;
+    }
     if (!frame) frame = requestAnimationFrame(draw);
   }
-  function point(e) {
-    if (!transform) return null;
-    const r = canvas.getBoundingClientRect(),
-      { ox, oy, cell } = transform;
-    return [
-      Math.floor((e.clientX - r.left - ox) / cell + 0.5),
-      Math.floor((e.clientY - r.top - oy) / cell + 0.5),
-    ];
+  function offset(e) {
+    const r = canvas.getBoundingClientRect();
+    return [e.clientX - r.left - r.width / 2, e.clientY - r.top - r.height / 2];
   }
-  function setZoom(n, focusX = 0, focusY = 0) {
-    const next = Math.max(0.65, Math.min(8, n));
-    const ratio = next / zoom;
-    pan = [focusX + (pan[0] - focusX) * ratio, focusY + (pan[1] - focusY) * ratio];
-    zoom = next;
-    onZoom(zoom);
+  function cellAt(dx, dy) {
+    return [Math.round(camera.x + dx / camera.cell), Math.round(camera.y + dy / camera.cell)];
+  }
+  function zoomBy(factor, dx = 0, dy = 0) {
+    initCamera();
+    if (!camera || !bounds) return;
+    const minCell = Math.min(1, fitScale());
+    const cell = Math.min(maxCell, Math.max(minCell, camera.cell * factor));
+    const shift = 1 / camera.cell - 1 / cell;
+    setCamera(camera.x + dx * shift, camera.y + dy * shift, cell);
     render();
+  }
+  function focus(id) {
+    const mouse = scene?.arena.mice?.find(m => m.id === id && isPresent(m));
+    if (!mouse) return false;
+    fitRequested = false;
+    setCamera(...mouse.position, Math.max(focusedCell, camera?.cell || 0));
+    render();
+    return true;
+  }
+  function mouseAt(dx, dy) {
+    let closest, best = Math.max(5, Math.min(13, camera.cell * 0.45));
+    for (const m of scene.arena.mice || []) {
+      if (!isPresent(m)) continue;
+      const distance = Math.hypot((m.position[0] - camera.x) * camera.cell - dx,
+        (m.position[1] - camera.y) * camera.cell - dy);
+      if (distance < best || (distance === best && m.id === scene.selected)) {
+        best = distance;
+        closest = m;
+      }
+    }
+    return closest;
   }
   canvas.addEventListener(
     'wheel',
     (e) => {
       e.preventDefault();
-      const bounds = canvas.getBoundingClientRect();
-      setZoom(
-        zoom * (e.deltaY > 0 ? 1 / 1.25 : 1.25),
-        e.clientX - bounds.left - bounds.width / 2,
-        e.clientY - bounds.top - bounds.height / 2,
-      );
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? canvas.clientHeight : 1;
+      const delta = Math.max(-400, Math.min(400, e.deltaY * unit));
+      zoomBy(Math.exp(-delta * 0.003), ...offset(e));
     },
     { passive: false },
   );
   canvas.addEventListener('pointerdown', (e) => {
-    drag = { x: e.clientX, y: e.clientY, px: pan[0], py: pan[1], moved: false };
+    if (e.button !== 0 || drag || !camera || !tiles.size) return;
+    drag = { id: e.pointerId, x: e.clientX, y: e.clientY, cx: camera.x, cy: camera.y, moved: false };
     canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', (e) => {
-    const p = point(e);
-    if (p) onCoordinates(...p);
-    if (!drag) return;
-    const dx = e.clientX - drag.x,
-      dy = e.clientY - drag.y;
-    if (Math.abs(dx) + Math.abs(dy) > 4) drag.moved = true;
-    if (drag.moved) {
-      pan = [drag.px + dx, drag.py + dy];
-      render();
+    if (!camera || !tiles.size) return;
+    if (drag?.id === e.pointerId) {
+      const dx = e.clientX - drag.x, dy = e.clientY - drag.y;
+      if (Math.abs(dx) + Math.abs(dy) > 5) drag.moved = true;
+      if (drag.moved) {
+        lastTap = null;
+        setCamera(drag.cx - dx / camera.cell, drag.cy - dy / camera.cell, camera.cell);
+        render();
+      }
     }
+    onCoordinates(...cellAt(...offset(e)));
   });
   canvas.addEventListener('pointerup', (e) => {
-    const p = point(e);
-    if (drag && !drag.moved && p) onCell(p, tiles.get(key(...p))?.[2]);
+    if (drag?.id !== e.pointerId) return;
+    const tap = !drag.moved;
     drag = null;
+    if (!tap || !camera || !tiles.size) return;
+    const [dx, dy] = offset(e);
+    const mouse = !scene.picking && mouseAt(dx, dy);
+    if (mouse && lastTap?.id === mouse.id && e.timeStamp - lastTap.time < 450 &&
+        Math.hypot(dx - lastTap.dx, dy - lastTap.dy) < 14) {
+      lastTap = null;
+      focus(mouse.id);
+      return;
+    }
+    lastTap = mouse ? { id: mouse.id, time: e.timeStamp, dx, dy } : null;
+    const p = mouse?.position || cellAt(dx, dy);
+    onCell(p, tiles.get(key(...p))?.[2]);
   });
-  canvas.addEventListener('pointercancel', () => {
-    drag = null;
+  canvas.addEventListener('lostpointercapture', (e) => {
+    if (drag?.id === e.pointerId) drag = null;
   });
   new ResizeObserver(() => render()).observe(canvas);
   return {
     render,
+    focus,
     fit() {
-      pan = [0, 0];
-      setZoom(1);
+      fitRequested = true;
+      render();
     },
-    change: (delta) => setZoom(zoom * (delta > 0 ? 1.35 : 1 / 1.35)),
+    reset() {
+      camera = drag = lastTap = null;
+      fitRequested = false;
+      render();
+    },
+    change: (delta) => zoomBy(delta > 0 ? 1.5 : 1 / 1.5),
   };
 }

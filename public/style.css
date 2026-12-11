@@ -361,7 +361,7 @@ h2 {
   height: 14px;
 }
 .map-stage {
-  height: clamp(380px, 39vw, 560px);
+  height: clamp(540px, 72vh, 960px);
   background: #10161b;
   position: relative;
   isolation: isolate;
@@ -421,8 +421,8 @@ h2 {
 .zoom button {
   color: #c3c7ce;
   line-height: 1;
-  min-width: 25px;
-  height: 26px;
+  min-width: 34px;
+  height: 34px;
   font: 14px var(--mono);
 }
 .zoom button + button {
@@ -430,6 +430,7 @@ h2 {
 }
 .zoom #zoom-fit {
   font-size: 11px;
+  padding-inline: 7px;
 }
 .legend {
   display: flex;
@@ -852,7 +853,7 @@ dialog p {
     height: 35px;
   }
   .map-stage {
-    height: 360px;
+    height: clamp(460px, 68vh, 760px);
   }
   .legend {
     gap: 9px;
@@ -928,7 +929,7 @@ dialog p {
     order: 2;
   }
   .map-stage {
-    height: min(92vw, 440px);
+    height: clamp(420px, 63svh, 700px);
   }
   .squad {
     grid-template-columns: repeat(10, minmax(0, 1fr));
@@ -978,9 +979,6 @@ dialog p {
   }
   .settings {
     padding: 12px;
-  }
-  .map-stage {
-    height: 328px;
   }
 }
 .btn > svg,

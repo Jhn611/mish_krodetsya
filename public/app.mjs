@@ -1,6 +1,7 @@
 import { esc, hydrate, icon, spriteSvg } from './art.mjs';
 import { createMap } from './map.mjs';
 import { unitOutcome } from './unit-feedback.mjs';
+import { bindManualInput, createManualInput } from './manual-input.mjs';
 
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, '0');
@@ -19,7 +20,7 @@ const commands = {
   explore: ['Исследовать', 'Открывать новые проходы'],
   gather: ['Собраться', 'Собрать мышей рядом и удерживать группу'],
 };
-const directions = { up:[0,-1], right:[1,0], down:[0,1], left:[-1,0] };
+const directionNames = { up:'вверх', right:'вправо', down:'вниз', left:'влево' };
 const statusNames = { absent:'Покинула арену', dead:'Погибла', recalled:'Отозвана', evacuated:'Эвакуирована' };
 const roleNames = {
   explore: 'Разведка',
@@ -31,6 +32,7 @@ const roleNames = {
   wait: 'Ожидание',
   recall: 'Отзыв',
   depart: 'Выход со спавна',
+  regroup: 'К проходу отряда',
   escort: 'Сопровождение', formation: 'Строй', gather: 'Сбор отряда', manual: 'Ручное управление',
   split: 'Рассредоточение', fight: 'Сближение для атаки', defend: 'Защита',
 };
@@ -47,6 +49,25 @@ let marking = null, selected = null;
 let busy = false, polling = false, liveRevision = 0;
 let toastTimer, previousRound = null, diagnosticResource = null;
 let localAvailable = false;
+const manualInput = createManualInput({
+  context() {
+    if (busy || !localAvailable || !live.running || live.phase !== 'playing' || !selected ||
+        !live.options?.mouseOrders?.[selected]?.manual || !live.arena?.mice?.some(m => m.id === selected && m.hp !== 0)) return null;
+    return {...mouseContext(selected), environment:live.environment, session:live.logFile};
+  },
+  post(path, body, keepalive = false) {
+    return api(path, body, keepalive ? {keepalive: true} : {signal: AbortSignal.timeout(1400)});
+  },
+  accepted(state, step) {
+    const pending = state.pendingSteps?.[step.mouseId];
+    if (state.arena?.roundId === step.roundId && pending?.turnNo >= live.arena.turnNo) {
+      live.pendingSteps = {...live.pendingSteps, [step.mouseId]: pending};
+      renderManualStatus();
+    }
+  },
+  changed: renderManualStatus,
+  failed: error => feedback(error.message),
+});
 
 function feedback(message) {
   $('toast').hidden = false;
@@ -59,12 +80,13 @@ function feedback(message) {
 function buttonLabel(node, name, label) {
   node.innerHTML = icon(name) + '<span>' + esc(label) + '</span>';
 }
-async function api(path, body) {
+async function api(path, body, fetchOptions = {}) {
   const response = await fetch('/control/' + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
+    ...fetchOptions,
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Ошибка локального сервера');
@@ -95,8 +117,10 @@ function gotLive(state) {
   const started = state.running && !live.running;
   const round = state.arena?.roundId;
   const newRound = round && previousRound && round !== previousRound;
+  if (started || newRound || state.arena?.turnNo < live.arena?.turnNo) manualInput.cancel();
   if (round) previousRound = round;
   live = state;
+  manualInput.check();
   if (firstState || started || newRound) updateLiveForms();
   if (firstState && !state.running) $('exit-x').value = $('exit-y').value = '';
   if (firstState || state.running) {
@@ -122,6 +146,7 @@ async function sync() {
   } catch {
     if (revision === liveRevision) {
       localAvailable = false;
+      manualInput.cancel();
       render();
     }
   } finally {
@@ -174,6 +199,7 @@ function renderMetrics(arena) {
     .join('');
 }
 function chooseMouse(id, focus = false) {
+  if (id !== selected) manualInput.cancel();
   if (id !== selected && marking?.scope === 'mouse') marking = null;
   selected = id;
   render();
@@ -247,10 +273,8 @@ function renderSquad(arena, plan) {
   $('unit-command').value = order.command || '';
   $('unit-manual').checked = Boolean(order.manual);
   $('manual-pad').hidden = !order.manual;
-  const pending = live.pendingSteps?.[selected];
   const awaitingArena = !localAvailable || live.phase !== 'playing';
-  $('manual-hint').textContent = awaitingArena && live.running ? 'Ожидаем свежий ход от сервера.' :
-    pending ? 'Шаг запланирован на ход ' + pending.turnNo + '.' : 'Стрелки или WASD — один шаг. Между нажатиями мышь ждёт.';
+  renderManualStatus();
   for (const el of $('personal-control').querySelectorAll('button, input, select')) el.disabled = busy || !live.running || !m;
   if (awaitingArena) for (const button of $('manual-pad').querySelectorAll('button')) button.disabled = true;
   targetButton('unit-waypoint', 'Личная точка', 'mouse', order.waypoint);
@@ -374,7 +398,10 @@ $('team-escort').onchange = e => updateOption({ escort: e.target.checked });
 $('team-formation').onchange = e => updateOption({ formation: e.target.checked });
 $('unit-mode').onchange = e => updateMouse({ mode: e.target.value || null });
 $('unit-command').onchange = e => updateMouse({ command: e.target.value || null });
-$('unit-manual').onchange = e => updateMouse({ manual: e.target.checked });
+$('unit-manual').onchange = e => {
+  if (!e.target.checked) manualInput.cancel();
+  updateMouse({ manual: e.target.checked });
+};
 $('unit-focus').onclick = () => chooseMouse(selected, true);
 $('squad').onclick = e => {
   const unit = e.target.closest('[data-id]');
@@ -410,15 +437,17 @@ $('target-entry').onsubmit = e => {
 $('target-cancel').onclick = () => { marking = null; render(); };
 $('waypoint').onclick = () => pickTarget('team');
 $('unit-waypoint').onclick = () => pickTarget('mouse');
-function step(direction) {
-  if (busy || !localAvailable || live.phase !== 'playing' || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
-  const context = mouseContext(selected);
-  void editLive(async () => gotLive(await api('manual', { ...context, delta: directions[direction] })));
+function renderManualStatus() {
+  for (const button of $('manual-pad').querySelectorAll('[data-direction]'))
+    button.classList.toggle('held', manualInput.direction === button.dataset.direction);
+  const pending = live.pendingSteps?.[selected];
+  const hint = $('manual-hint');
+  if (live.running && (!localAvailable || live.phase !== 'playing')) hint.textContent = 'Ожидаем свежий ход от сервера.';
+  else if (manualInput.holding) hint.textContent = 'Удержание ' + directionNames[manualInput.direction] + ' · по шагу за ход. Отпустите, чтобы остановиться.';
+  else if (pending) hint.textContent = 'Шаг запланирован на ход ' + pending.turnNo + '.';
+  else hint.textContent = 'Нажмите стрелку или WASD для одного шага. Удерживайте для движения каждый ход.';
 }
-$('manual-pad').onclick = e => {
-  const button = e.target.closest('[data-direction]');
-  if (button) step(button.dataset.direction);
-};
+bindManualInput(manualInput, $('manual-pad'));
 $('recall').onclick = () => {
   const mice = live.arena?.mice || [];
   if (!live.running || !mice.length || mice.length > 3) return;
@@ -447,6 +476,7 @@ function checkedOptions() {
 }
 $('play').onclick = () => {
   if (live.running) {
+    manualInput.cancel();
     void editLive(async () => {
       gotLive(await api('stop', {}));
       feedback('Автопилот остановлен.');
@@ -480,13 +510,6 @@ document.addEventListener('keydown', (e) => {
     marking = false;
     render();
     return;
-  }
-  const typing = e.target.closest('textarea, select, input:not([type=checkbox]), [contenteditable=true], dialog');
-  if (typing || $('guide').open || e.altKey || e.ctrlKey || e.metaKey || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
-  const keys = { ArrowUp:'up', KeyW:'up', ArrowRight:'right', KeyD:'right', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left' };
-  if (keys[e.code]) {
-    e.preventDefault();
-    if (!e.repeat) step(keys[e.code]);
   }
 });
 $('live-form').onsubmit = (e) => {

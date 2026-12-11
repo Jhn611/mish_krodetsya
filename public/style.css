@@ -112,12 +112,20 @@
   gap: 4px;
 }
 .step-buttons button {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
   color: #b3f4e3;
   min-height: 34px;
   border: 1px solid #47635a;
   border-radius: 5px;
   background: #24352f;
   font: 18px var(--mono);
+}
+.step-buttons button.held {
+  color: #142920;
+  background: #87e3c8;
+  border-color: #c0ffe9;
 }
 .step-buttons [data-direction="up"] { grid-column: 2; }
 .step-buttons [data-direction="left"] { grid-column: 1; }

@@ -3,6 +3,7 @@ import { evacuationGoal } from './evacuation.mjs';
 import { observeSpawn, createRingEstimator } from './rings.mjs';
 import { createTactics } from './tactics.mjs';
 import { BagObservations, rateLoot } from './economy.mjs';
+import { SpawnRoom, spawnDeparture, clearSpawnDoor } from './spawn.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
 const GOODS = ['coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps'];
@@ -24,6 +25,7 @@ class Atlas {
   exit = null;
   spawnOrigin = null;
   spawnSites = [];
+  spawnRooms = [];
   estimateRings = createRingEstimator();
   previous = new Map();
   histories = new Map();
@@ -42,6 +44,10 @@ class Atlas {
     for (const p of known.walls || []) if (valid(p)) this.wall(p);
     for (const p of known.spawnCells || []) if (valid(p)) this.spawns.add(key(p));
     this.spawnSites = (known.spawnSites || []).filter(valid).map(p => p.slice(0, 2));
+    for (const site of this.spawnSites) {
+      const tiles=(known.spawnCells || []).filter(p=>valid(p) && manhattan(site,p)<=9);
+      this.spawnRooms.push(new SpawnRoom(site,tiles));
+    }
     if (valid(known.confirmedExit)) this.exit = this.floor(known.confirmedExit).pos;
   }
 
@@ -89,9 +95,15 @@ class Atlas {
     const present = new Set(mice.map(m => m.id));
     for (const [cell,until] of this.failedProbes) if (until<t) this.failedProbes.delete(cell);
     const spawn = !this.histories.size && observeSpawn(this.spawnSites, a);
+    let freshRoom=null;
     if (spawn) {
       this.spawnOrigin = spawn;
-      for (const mouse of mice) this.spawns.add(key(mouse.position));
+      freshRoom=this.spawnRooms.find(room=>manhattan(room.center,spawn)<=9);
+      if (!freshRoom) this.spawnRooms.push(freshRoom=new SpawnRoom(spawn,[]));
+      for (const mouse of mice) {
+        freshRoom.include(mouse.position);
+        this.spawns.add(key(mouse.position));
+      }
     }
     for (const result of a.moves || []) {
       const last = this.previous.get(result.mouseId);
@@ -128,6 +140,7 @@ class Atlas {
     const markedExit = (a.exits || []).find(valid);
     if (markedExit) this.exit = markedExit.slice(0, 2);
     if (!this.spawnOrigin && mice.length) this.spawnOrigin = mice[0].position;
+    const moves=new Map((a.moves || []).map(r=>[r.mouseId,r]));
     for (const m of mice) {
       const node = this.floor(m.position);
       node.goods = null;
@@ -136,10 +149,27 @@ class Atlas {
       const direction = HEADS.indexOf(m.facing);
       if (direction >= 0) node.looked = (node.looked || 0) | (1<<direction);
       const old = this.histories.get(m.id);
+      const result=moves.get(m.id);
+      let room=freshRoom || (!old && this.spawnRooms.find(r=>r.known.has(key(m.position)))) || null;
+      let departedRoom=old?.departedRoom;
+      if (old?.room) {
+        if (m.immunityTurns>0) { old.room.exits.add(key(m.position)); departedRoom=old.room; }
+        else if (!['teleport','trap'].includes(result?.reason) && result?.action!=='dash' &&
+            (old.i===node.i || (m.immunityTurns===0 && (t-old.turn===1 && result?.action==='move' ||
+              t-old.turn<=3 && old.room.near(m.position))))) room=old.room;
+      }
+      // Also recover an unclassified resident after reconnecting in mid-trip.
+      // Staying on spawn costs exactly ten HP each turn after its grace period.
+      if (!room && old?.i===node.i && old.hp-m.hp===10 && old.turn===t-1 && m.immunityTurns===0 &&
+          !(a.trapEvents || []).some(e=>e.mouseId===m.id)) room=this.spawnRooms.find(r=>r.near(m.position)) || null;
+      if (room && !m.immunityTurns) {
+        room.include(m.position);
+        this.spawns.add(key(m.position));
+      } else room=null;
       const stationary = old && old.turn === t-1 && old.i === node.i ? old.stationary+1 : 0;
       const previous = this.previous.get(m.id);
       const shortcutTurns = (old?.shortcutTurns || 0) + Number(!!previous?.shortcut && previous.turn === t-1);
-      this.histories.set(m.id, {turn: t, i: node.i, stationary, shortcutTurns});
+      this.histories.set(m.id, {turn: t, i: node.i, hp:m.hp, room, departedRoom, stationary, shortcutTurns});
     }
     for (const id of this.histories.keys()) if (!present.has(id)) this.histories.delete(id);
     for (const id of this.collisions.keys()) if (!present.has(id)) this.collisions.delete(id);
@@ -234,7 +264,7 @@ class Search {
     this.queue = new Int32Array(Math.min(limit, atlas.nodes.length));
     this.stamp = 0;
   }
-  run(start, forbidden, spawning) {
+  run(start, forbidden, spawning, room) {
     const {atlas, queue, dist, parent, mark} = this;
     const stamp = ++this.stamp;
     const first = atlas.points.get(key(start)).i;
@@ -247,7 +277,9 @@ class Search {
       const from = atlas.nodes[queue[i]];
       for (const id of from.near) {
         if (id < 0 || mark[id] === stamp || forbidden.has(id)) continue;
-        if (atlas.spawnIds.has(id) && (!spawning || !atlas.spawnIds.has(from.i))) continue;
+        if (atlas.spawnIds.has(id) && (!spawning || (room ?
+          !room.known.has(key(atlas.nodes[id].pos)) || !room.near(from.pos) || room.exits.has(key(from.pos)) :
+          !atlas.spawnIds.has(from.i)))) continue;
         mark[id] = stamp;
         parent[id] = from.i;
         dist[id] = dist[from.i]+1;
@@ -493,10 +525,12 @@ export function createPlanner(checkpoint) {
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
-      const recall = tailStalled && tactics.allowRecall;
+      const occupiedRooms=new Set(mice.map(m=>atlas.histories.get(m.id).room).filter(Boolean));
+      const recall = tailStalled && tactics.allowRecall && !occupiedRooms.size;
       if (recall) command.recall = true;
       for (const m of tactics.ordered) {
         const origin = key(m.position), start = atlas.points.get(origin);
+        const {room,departedRoom}=atlas.histories.get(m.id);
         const order = tactics.forMouse(m);
         const search = order.waypoint ? waypointSearch : localSearch;
         const context = {...shared,...order,search};
@@ -506,7 +540,7 @@ export function createPlanner(checkpoint) {
         let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку', shortcut = false;
         let probe = null;
         const enemyNear = enemies.some(e => valid(e.position) && manhattan(m.position,e.position) <= 7 && !(e.dashCooldown > 0));
-        const guard = mode !== 'greedy' && shieldFacing(m,enemies);
+        const guard = !room && mode !== 'greedy' && shieldFacing(m,enemies);
         const manual = tactics.manual(m,atlas,blocked);
         if (manual) { ({cmd,path,target,role,reason} = manual); }
         else if (recall) { role = 'recall'; reason = 'Задержка остатка отряда обходится дороже отзыва'; }
@@ -521,7 +555,7 @@ export function createPlanner(checkpoint) {
           const forbidden = new Set((mode !== 'greedy' && !gear(m,'cap')) ? hazards : []);
           const collision = atlas.collisions.get(m.id);
           if (collision?.until >= arena.turnNo) forbidden.add(atlas.points.get(collision.at)?.i);
-          search.run(m.position,forbidden,atlas.spawns.has(origin));
+          search.run(m.position,forbidden,atlas.spawns.has(origin),room);
           const relaxTraps = () => {
             if (!forbidden.size || mode === 'cautious') return false;
             const fallback = new Set(forbidden);
@@ -530,7 +564,7 @@ export function createPlanner(checkpoint) {
             }
             if (collision?.until >= arena.turnNo) fallback.add(atlas.points.get(collision.at)?.i);
             if (fallback.size === forbidden.size) return false;
-            search.run(m.position,fallback,atlas.spawns.has(origin));
+            search.run(m.position,fallback,atlas.spawns.has(origin),room);
             return true;
           };
           const destination = exit || (scouts.has(m.id) && midpoint);
@@ -547,12 +581,14 @@ export function createPlanner(checkpoint) {
           }
           const engage = instruction === 'fight';
           const strikeBlocked = !homeAllowed && exit ? new Set(blocked).add(key(exit)) : blocked;
-          const strike = (engage || (mode !== 'greedy' && mode !== 'cautious')) && !forced && !waypoint && stepsLeft > 3 &&
+          const strike = !room && (engage || (mode !== 'greedy' && mode !== 'cautious')) && !forced && !waypoint && stepsLeft > 3 &&
             attack(m,tactics.attackEnemies(m,enemies),search,atlas,strikeBlocked,engage);
           if (strike) {
             cmd = strike.cmd; path = strike.path; target = strike.target; role = 'attack'; reason = strike.reason;
           } else {
-            let goal = safeShortcut || goalForMouse(context,m,start);
+            let goal = spawnDeparture(context,m,start,room) ||
+              (occupiedRooms.has(departedRoom) && clearSpawnDoor(context,m,start,departedRoom)) ||
+              safeShortcut || goalForMouse(context,m,start);
             // The only remaining frontier can itself sit behind a known trap, before the
             // exit is first observed. Standing and turning cannot reveal a different corridor.
             if (!goal && !relaxed && relaxTraps()) goal = goalForMouse(context,m,start);

@@ -1,5 +1,6 @@
 // The planner only sees the team's API observation. Coordinates are never assumed to start at zero.
-import { evacuationGoal, spawnCenter } from './evacuation.mjs';
+import { evacuationGoal } from './evacuation.mjs';
+import { observeSpawn, createRingEstimator } from './rings.mjs';
 import { createTactics } from './tactics.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
@@ -22,7 +23,7 @@ class Atlas {
   exit = null;
   spawnOrigin = null;
   spawnSites = [];
-  estimatedCenter = null;
+  estimateRings = createRingEstimator();
   previous = new Map();
   histories = new Map();
   collisions = new Map();
@@ -77,14 +78,9 @@ class Atlas {
     const mice = a.mice || [];
     const present = new Set(mice.map(m => m.id));
     for (const [cell,until] of this.failedProbes) if (until<t) this.failedProbes.delete(cell);
-    if (mice.length >= 3 && !this.histories.size && mice.every(m => m.hp === 100 && !m.immunityTurns &&
-        m.facing === 'up' && !coinCount(m) && !cheeseCount(m) && !Object.values(m.equipment || {}).some(Boolean) &&
-        manhattan(m.position,mice[0].position) <= 9)) {
-      this.spawnOrigin = [0,1].map(axis=>Math.round(mice.reduce((sum,m)=>sum+m.position[axis],0)/mice.length));
-      if (!this.spawnSites.some(p=>manhattan(p,this.spawnOrigin)<=9)) {
-        this.spawnSites.push(this.spawnOrigin);
-        this.estimatedCenter = spawnCenter(this.spawnSites);
-      }
+    const spawn = !this.histories.size && observeSpawn(this.spawnSites, a);
+    if (spawn) {
+      this.spawnOrigin = spawn;
       for (const mouse of mice) this.spawns.add(key(mouse.position));
     }
     for (const result of a.moves || []) {
@@ -157,7 +153,6 @@ class Atlas {
   }
 
   midpoint() {
-    if (this.estimatedCenter) return this.estimatedCenter;
     if (!this.cells.length) return null;
     const [x1,y1,x2,y2] = this.bounds;
     return [Math.round((x1+x2)/2), Math.round((y1+y2)/2)];
@@ -471,7 +466,8 @@ export function createPlanner() {
       const enemies = arena.enemy || [];
       const exit = valid(options.exit) ? options.exit : atlas.exit;
       atlas.spawnIds = new Set([...atlas.spawns].map(k => atlas.points.get(k)?.i).filter(i => i !== undefined));
-      const field = exitDistances(atlas, exit), midpoint = atlas.midpoint();
+      const rings = atlas.estimateRings({ spawnSites:atlas.spawnSites, cells:atlas.cells, walls:atlas.walls, exit });
+      const field = exitDistances(atlas, exit), midpoint = rings?.center || atlas.midpoint();
       const balls = ballCells(arena,atlas);
       const ballIds = new Set([...balls].map(k => atlas.points.get(k)?.i).filter(i=>i !== undefined));
       const hazards = new Set(ballIds);
@@ -617,7 +613,7 @@ export function createPlanner() {
         decisions.push({id:m.id,role,reason,target,path});
       }
       for (const id of atlas.previous.keys()) if (!atlas.histories.has(id)) atlas.previous.delete(id);
-      const known = {cells:atlas.cells,walls:atlas.walls,exit:exit ? [...exit] : null};
+      const known = {cells:atlas.cells,walls:atlas.walls,exit:exit ? [...exit] : null,spawnSites:atlas.spawnSites,rings};
       return {command,decisions,known};
     }
   };

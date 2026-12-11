@@ -14,12 +14,15 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
   function updateTerrain({ arena, known, world, full }) {
     tiles.clear();
     let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-    const add = (x, y, type) => {
-      tiles.set(key(x, y), [x, y, type]);
+    const include = (x, y) => {
       minX = Math.min(minX, x);
       maxX = Math.max(maxX, x);
       minY = Math.min(minY, y);
       maxY = Math.max(maxY, y);
+    };
+    const add = (x, y, type) => {
+      tiles.set(key(x, y), [x, y, type]);
+      include(x, y);
     };
     if (full && world) {
       for (let y = 0; y < world.height; y++)
@@ -31,6 +34,12 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       for (const [x, y] of known?.cells || arena.cells || []) add(x, y, '.');
       for (const [x, y] of known?.walls || arena.walls || []) add(x, y, '#');
       for (const mouse of arena.mice || []) if (isPresent(mouse)) add(...mouse.position, '.');
+      for (const site of known?.spawnSites || []) include(...site);
+      if (known?.rings) {
+        const { center: [x, y], outer } = known.rings;
+        include(x - outer.radius, y - outer.radius);
+        include(x + outer.radius, y + outer.radius);
+      }
     }
     bounds = world ? { minX: 0, minY: 0, maxX: world.width - 1, maxY: world.height - 1 } :
       tiles.size ? { minX, minY, maxX, maxY } : null;
@@ -137,6 +146,40 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     line(ex, ey, ex + (flip ? -length : length), ey, color, 0.8);
     textAt(s, ex + (flip ? -3 : 3), ey - 4, color, flip ? 'right' : 'left', 8.5);
   }
+  function drawRings(rings, screen, cell, w, h) {
+    if (!rings) return;
+    const [x, y] = screen(...rings.center);
+    const nearest = Math.hypot(Math.max(-x, x - w, 0), Math.max(-y, y - h, 0));
+    const farthest = Math.hypot(Math.max(x, w - x), Math.max(y, h - y));
+    for (const [guide, name, color, angle] of [
+      [rings.outer, 'Внешнее', '#89bfdc', -0.76 * Math.PI],
+      [rings.inner, 'Внутреннее', '#c5b5e6', 0.17 * Math.PI],
+    ]) {
+      const radius = guide.radius * cell;
+      if (radius < nearest - 2 || radius > farthest + 2) continue;
+      const observed = guide.source === 'corridor';
+      ctx.save();
+      ctx.setLineDash(observed ? [9, 4] : [3, 6]);
+      ctx.strokeStyle = color;
+      ctx.lineWidth = observed ? 1.5 : 1.2;
+      ctx.beginPath();
+      ctx.arc(x, y, radius, 0, 2 * Math.PI);
+      ctx.stroke();
+      ctx.restore();
+      const px = x + Math.cos(angle) * radius, py = y + Math.sin(angle) * radius;
+      const caption = name + (observed ? ' · по дуге' : ' · оценка');
+      if (px >= 0 && px <= w && py >= 18 && py < h && radius >= 35) {
+        const width = caption.length * 5.5 + 8, left = Math.max(2, Math.min(w - width - 2, px - width / 2));
+        rect(left, py - 15, width, 14, '#151d24eb');
+        textAt(caption, left + 4, py - 5, color);
+      }
+    }
+    if (rings.centerSource !== 'exit' && x >= 8 && x <= w - 8 && y >= 18 && y <= h - 8) {
+      line(x - 5, y, x + 5, y, '#a4bcca', 1);
+      line(x, y - 5, x, y + 5, '#a4bcca', 1);
+      textAt('Центр · оценка', x, y - 9, '#b3ccdc', 'center');
+    }
+  }
   function drawCargo(squad, selected, cell, w, h) {
     const radius = Math.max(2, Math.min(11, cell * 0.4));
     const occupied = squad.map(({ x, y }) => [x - radius, y - radius, x + radius, y + radius]);
@@ -241,6 +284,7 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     } else {
       for (const tile of tiles.values()) drawTile(tile);
     }
+    drawRings(known?.rings, screen, cell, w, h);
     const data = full && world ? world : arena;
     const drawPoints = (groups, cb) => {
       for (const entry of groups || []) {
@@ -249,6 +293,12 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
         if (x >= -20 && x <= w + 20 && y >= -20 && y <= h + 20) cb(x, y, entry);
       }
     };
+    drawPoints(known?.spawnSites, (x, y) => {
+      ctx.strokeStyle = '#70cba6';
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x - 6, y - 6, 12, 12);
+      if (cell >= 3) textAt('Старт', x, y + 20, '#a8e8cd', 'center', 10);
+    });
     drawPoints(data.cheese, (x, y) =>
       polygon(
         [

@@ -9,7 +9,7 @@ function fixture() {
   const noop = () => {};
   const ctx = { createRadialGradient: () => ({ addColorStop: noop }), fillText: s => text.push(s) };
   for (const name of ['setTransform', 'clearRect', 'fillRect', 'beginPath', 'moveTo', 'lineTo',
-    'closePath', 'fill', 'stroke', 'arc', 'save', 'restore', 'translate', 'rotate', 'scale']) ctx[name] = noop;
+    'closePath', 'fill', 'stroke', 'strokeRect', 'setLineDash', 'arc', 'save', 'restore', 'translate', 'rotate', 'scale']) ctx[name] = noop;
   globalThis.devicePixelRatio = 1;
   globalThis.ResizeObserver = class { observe() {} };
   globalThis.requestAnimationFrame = cb => { frame = cb; return 1; };
@@ -95,4 +95,24 @@ test('fit shows the explored area, double tap focuses a carrier, and picking kee
   f.tap(x + 3, y, 900);
   assert.deepEqual(f.clicks.at(-1)[0], target);
   assert.ok(f.pixels < 1);
+});
+
+test('spawn and ring guides expand the overview while unknown ring cells remain unknown to a map click', () => {
+  const f = fixture();
+  const arena = {roundId: 'one', mice: [{id: 'scout', position: [10, 20]}], cells: [[10, 20]]};
+  const known = {spawnSites: [[10, 20]]};
+  f.map.render({arena, known});
+  f.flush();
+  assert.ok(f.text.includes('Старт'));
+  f.map.render({arena, known: {...known, rings: {center: [110, 20], centerSource: 'spawns',
+    outer: {radius: 100, source: 'corridor'}, inner: {radius: 50, source: 'estimate'}}}, picking: true});
+  f.map.fit();
+  f.flush();
+  assert.deepEqual(f.cellAt(400, 300), [110, 20]);
+  assert.ok(f.text.includes('Внешнее · по дуге'));
+  assert.ok(f.text.includes('Внутреннее · оценка'));
+  f.tap(400 + 50 * f.pixels, 300, 700);
+  assert.deepEqual(f.clicks.at(-1), [[160, 20], undefined]);
+  assert.equal(f.map.focus('scout'), true);
+  assert.deepEqual(f.cellAt(400, 300), [10, 20]);
 });

@@ -1,5 +1,6 @@
 import { esc, hydrate, icon, spriteSvg } from './art.mjs';
 import { createMap } from './map.mjs';
+import { unitOutcome } from './unit-feedback.mjs';
 
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, '0');
@@ -29,6 +30,7 @@ const roleNames = {
   rally: 'Метка',
   wait: 'Ожидание',
   recall: 'Отзыв',
+  depart: 'Выход со спавна',
   escort: 'Сопровождение', formation: 'Строй', gather: 'Сбор отряда', manual: 'Ручное управление',
   split: 'Рассредоточение', fight: 'Сближение для атаки', defend: 'Защита',
 };
@@ -182,8 +184,10 @@ function renderSquad(arena, plan) {
   const roster = live.roster || [...mice.keys()].map(id => ({ id, status: 'active' }));
   if (!roster.some(r => r.id === selected)) selected = mice.keys().next().value || null;
   const decisions = new Map((plan?.decisions || []).map(d => [d.id, d]));
+  const orders = new Map((plan?.command?.mice || []).map(o => [o.id, o]));
   const numbers = new Map(roster.map((r, i) => [r.id, pad(i + 1)]));
   const results = new Map((arena.moves || []).map(m => [m.mouseId, m]));
+  const previous = new Map((live.previousMice || []).map(m => [m.id, m]));
   const container = $('squad');
   const units = Array.from(container.children);
   if (roster.length !== units.length || roster.some((r, i) => units[i].dataset.id !== r.id)) {
@@ -192,7 +196,7 @@ function renderSquad(arena, plan) {
       button.type = 'button';
       button.className = 'roster-unit';
       button.dataset.id = id;
-      button.innerHTML = '<strong></strong><small></small><span class="unit-action"></span><span class="unit-reason"></span>';
+      button.innerHTML = '<strong></strong><small></small><span class="unit-action"></span><span class="unit-reason"></span><span class="unit-outcome"></span>';
       return button;
     }));
   }
@@ -204,12 +208,19 @@ function renderSquad(arena, plan) {
     button.setAttribute('aria-pressed', String(id === selected));
     button.children[0].textContent = 'Мышь ' + pad(i + 1);
     button.children[1].textContent = mouse ? (mouse.hp ?? '—') + ' HP · ' + (mouse.pocket?.coins || 0) + ' мон.' : '';
-    const role = decision && (roleNames[decision.role] || decision.role);
-    const actionNames = {move:'Движение',dash:'Рывок',heal:'Лечение',rotate:'Разворот',wait:'Ожидание',recall:'Отзыв'};
-    button.children[2].textContent = mouse ? role || (result && 'Прошлый ход · ' + (actionNames[result.action] || result.action)) || 'Ожидает решения' : statusNames[status] || 'Покинула арену';
+    const order = orders.get(id);
+    let role = decision && (roleNames[decision.role] || decision.role);
+    if (order && !plan.command.recall && !order.path?.length && !order.heal && !order.target && !order.equip?.length) {
+      if (order.facing) role = 'Разворот';
+      else if (decision?.role !== 'manual') role = 'Ожидание';
+    }
+    button.children[2].textContent = mouse ? (role ? 'План · ' + role : 'Ожидает решения') : statusNames[status] || 'Покинула арену';
     const reason = decision?.reason || '';
     button.children[3].textContent = mouse ? reason.replace(/мыш(?:и|ью) (\S+)/gu,
       (phrase, id) => numbers.has(id) ? phrase.replace(id, '№' + numbers.get(id)) : phrase) : '';
+    const outcome = unitOutcome(mouse, previous.get(id), result);
+    button.children[4].textContent = outcome ? 'Итог · ' + outcome : '';
+    button.children[4].classList.toggle('negative', Boolean(result?.reason || mouse?.hp < previous.get(id)?.hp));
     button.title = mouse ? 'Двойной щелчок — показать на карте' : 'Состояние по последнему ответу арены';
   });
   $('squad-count').textContent = roster.length ? mice.size + ' из ' + roster.length + ' в строю' : '—';
@@ -229,8 +240,11 @@ function renderSquad(arena, plan) {
   $('unit-manual').checked = Boolean(order.manual);
   $('manual-pad').hidden = !order.manual;
   const pending = live.pendingSteps?.[selected];
-  $('manual-hint').textContent = pending ? 'Шаг запланирован на ход ' + pending.turnNo + '.' : 'Стрелки или WASD — один шаг. Между нажатиями мышь ждёт.';
+  const awaitingArena = !localAvailable || live.phase !== 'playing';
+  $('manual-hint').textContent = awaitingArena && live.running ? 'Ожидаем свежий ход от сервера.' :
+    pending ? 'Шаг запланирован на ход ' + pending.turnNo + '.' : 'Стрелки или WASD — один шаг. Между нажатиями мышь ждёт.';
   for (const el of $('personal-control').querySelectorAll('button, input, select')) el.disabled = busy || !live.running || !m;
+  if (awaitingArena) for (const button of $('manual-pad').querySelectorAll('button')) button.disabled = true;
   targetButton('unit-waypoint', 'Личная точка', 'mouse', order.waypoint);
 }
 function targetButton(id, label, scope, point) {
@@ -252,8 +266,9 @@ function render() {
   $('play').disabled = busy || !live.phase || (!localAvailable && !running);
   $('map-state').textContent = !localAvailable && live.phase ? 'НЕТ СВЯЗИ' :
     snapshot ? 'СНИМОК' : (phaseNames[live.phase] || 'Ожидание').toUpperCase();
-  $('pilot-badge').textContent = running ? 'АКТИВЕН' : live.phase ? 'ОСТАНОВЛЕН' : '—';
-  $('pilot-badge').classList.toggle('on', Boolean(running));
+  $('pilot-badge').textContent = running ? (!localAvailable ? 'ПУЛЬТ БЕЗ СВЯЗИ' : live.phase === 'retrying' ? 'ПОВТОР ЗАПРОСА' :
+    live.phase === 'playing' ? 'АКТИВЕН' : 'ПОДКЛЮЧЕНИЕ') : live.phase ? 'ОСТАНОВЛЕН' : '—';
+  $('pilot-badge').classList.toggle('on', Boolean(localAvailable && running && live.phase === 'playing'));
   $('turn-counter').textContent = num(arena?.turnNo);
   renderMetrics(arena);
   $('team-mode').value = draft.mode;
@@ -388,7 +403,7 @@ $('target-cancel').onclick = () => { marking = null; render(); };
 $('waypoint').onclick = () => pickTarget('team');
 $('unit-waypoint').onclick = () => pickTarget('mouse');
 function step(direction) {
-  if (busy || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
+  if (busy || !localAvailable || live.phase !== 'playing' || !live.running || !live.options?.mouseOrders?.[selected]?.manual) return;
   const context = mouseContext(selected);
   void editLive(async () => gotLive(await api('manual', { ...context, delta: directions[direction] })));
 }

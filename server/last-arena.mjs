@@ -46,8 +46,9 @@ export async function lastArena(directory = new URL('../logs/', import.meta.url)
           if (!roster.some(m => m.status === 'active' && active.has(m.id)) && observeSpawn(spawnSites, row))
             addPoints(spawnCells, row.mice.map(m => m.position));
           roster = updateRoster(roster, row);
-          const previous = state?.arena.roundId === round && state.arena.turnNo + 1 === row.turnNo ?
-            state.plan.command?.mice || [] : [];
+          const preceding = state?.arena.roundId === round && state.arena.turnNo + 1 === row.turnNo ? state : null;
+          const previous = preceding?.plan.command?.mice || [];
+          const previousMice = (preceding?.arena.mice || []).map(({ id, position, hp }) => ({ id, position, hp }));
           for (const move of row.moves || []) {
             if (move.alive === true && !active.has(move.mouseId) && ['move','dash'].includes(move.action) &&
                 !['dead','invalid','recalled'].includes(move.reason) && point(move.position))
@@ -61,8 +62,8 @@ export async function lastArena(directory = new URL('../logs/', import.meta.url)
           exit = row.exits?.find(point) || exit;
           if (exit) addPoints(cells, [exit]);
           const { type, seq, source, time, environment, ...arena } = row;
-          state = { arena, environment, roster, options, logFile: 'logs/' + file, plan: {} };
-        } else if (state && row.type === 'move.send' && row.roundId === round && row.turnNo === state.arena.turnNo) {
+          state = { arena, environment, roster, options, previousMice, logFile: 'logs/' + file, plan: {} };
+        } else if (state && ['move.send','move.idle'].includes(row.type) && row.roundId === round && row.turnNo === state.arena.turnNo) {
           state.plan = { command: row.command, decisions: row.decisions };
         } else if (state && row.type === 'session.end') {
           for (const name of ['requests', 'movesSent', 'missedDeadlines']) state[name] = row[name] || 0;

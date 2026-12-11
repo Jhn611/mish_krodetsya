@@ -22,13 +22,15 @@ test('restart restores the final official turn, its roster and terrain from the 
   t.after(() => rm(dir, { recursive: true, force: true }));
   const row = { roundId: 'real', type: 'arena', environment: 'test', mice: [{ id: 'one' }] };
   await writeFile(join(dir, 'live-game.jsonl'), [
-    { ...row, turnNo: 1, cells: [[0,0]], mice: [{ id:'two' }, ...row.mice] },
+    { ...row, turnNo: 1, cells: [[0,0]], mice: [{ id:'two' }, { id:'one', position:[0,0], hp:80 }] },
     { ...row, turnNo: 2, cells: [[1,0]], moves: [{ mouseId:'two', alive:false }] },
-    { type:'move.send', roundId:'real', turnNo:2, command:{turnNo:2}, decisions:[] },
+    { type:'move.idle', roundId:'real', turnNo:2, command:{turnNo:2,mice:[{id:'one'}]}, decisions:[{id:'one',role:'wait'}] },
   ].map(JSON.stringify).join('\n') + '\n{');
   const state = await lastArena(pathToFileURL(dir + '/'));
   assert.equal(state.arena.turnNo, 2);
   assert.deepEqual(state.plan.known.cells, [[0,0],[1,0]]);
   assert.equal(state.roster[0].status, 'dead');
   assert.equal(state.plan.command.turnNo, 2);
+  assert.equal(state.plan.decisions[0].role, 'wait');
+  assert.deepEqual(state.previousMice.find(m => m.id === 'one'), { id:'one', position:[0,0], hp:80 });
 });

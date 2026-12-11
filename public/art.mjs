@@ -55,6 +55,18 @@ export const patterns = {
     '....AAAAAA....',
     '...AAAAAAAA...',
   ],
+  bag: [
+    '....AA.AA....',
+    '....AAAAA....',
+    '.....AAA.....',
+    '....AAAAA....',
+    '..AAAAAAAAA..',
+    '.AAAAABAAAAA.',
+    'AAAABBBBBAAAA',
+    'AAAAAABAAAAAA',
+    '.AAAAAAAAAAA.',
+    '..AAAAAAAAA..',
+  ],
   coins: [
     '.....AAAAAA...',
     '...AABBBBAA...',

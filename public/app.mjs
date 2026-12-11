@@ -96,6 +96,7 @@ function gotLive(state) {
   if (round) previousRound = round;
   live = state;
   if (firstState || started || newRound) updateLiveForms();
+  if (firstState && !state.running) $('exit-x').value = $('exit-y').value = '';
   if (firstState || state.running) {
     for (const key of Object.keys(draft)) if (state.options?.[key] !== undefined) draft[key] = state.options[key];
   }
@@ -140,7 +141,7 @@ async function editLive(action) {
   }
 }
 function updateOption(part) {
-  marking = false;
+  if (Object.hasOwn(part, 'waypoint')) marking = null;
   if (live.running) void editLive(async () => gotLive(await api('options', part)));
   else { Object.assign(draft, part); render(); }
 }
@@ -150,20 +151,23 @@ function mouseContext(id) {
 function updateMouse(part) {
   if (!live.running || !selected) return;
   const context = mouseContext(selected);
-  marking = null;
+  if (Object.hasOwn(part, 'waypoint')) marking = null;
   void editLive(async () => gotLive(await api('mouse', { ...context, ...part })));
 }
-function renderMetrics(s, mice) {
+function renderMetrics(arena) {
+  const mice = arena?.mice;
+  const coins = mice?.reduce((sum, m) => sum + (m.pocket?.coins || 0), 0);
   const stats = [
-    ['Очки команды', s.score, 'trophy', '#ffca65', '#332d22', ''],
-    ['Мыши в строю', mice?.length, 'mouse', '#77dfc1', '#22312d', ''],
-    ['Сдано монет', s.banked, 'coins', '#b49afb', '#2c2838', ''],
-    ['Потери отряда', s.lost, 'loss', '#f08891', '#34272c', ''],
+    ['Мыши в строю', mice?.length, 'mouse', '#77dfc1', '#22312d', 'Текущий состав по данным арены'],
+    ['Монеты в карманах', coins, 'coins', '#ffca65', '#332d22', 'Монеты, которые сейчас несут мыши отряда'],
+    ['Мешки в поле зрения', arena?.bags?.length, 'bag', '#b49afb', '#2c2838', 'Содержимое мешка становится известно при подборе'],
+    ['За выход всего отряда', mice && mice.length + 15 * coins, 'trophy', '#77dfc1', '#22312d',
+      'Возможное начисление, если все нынешние мыши выйдут с этим грузом. До штрафов.'],
   ];
   $('metrics').innerHTML = stats
     .map(
-      ([label, value, pic, color, bg, suffix]) =>
-        `<div class="metric"><div><div class="metric-name">${label}</div><div class="metric-num">${num(value)}<small>${suffix}</small></div></div><div class="metric-icon" style="--tone:${color};--tone-bg:${bg}">${spriteSvg(pic)}</div></div>`,
+      ([label, value, pic, color, bg, hint]) =>
+        `<div class="metric" title="${esc(hint)}"><div><div class="metric-name">${label}</div><div class="metric-num">${num(value)}</div></div><div class="metric-icon" style="--tone:${color};--tone-bg:${bg}">${spriteSvg(pic)}</div></div>`,
     )
     .join('');
 }
@@ -237,6 +241,7 @@ function targetButton(id, label, scope, point) {
 }
 function render() {
   const { arena = null, options, log = [], running, plan } = live;
+  if (marking?.scope === 'mouse' && !arena?.mice?.some(m => m.id === marking.mouseId)) marking = null;
   const waypoint = options?.waypoint;
   const snapshot = arena?.roundId && !running;
   $('env-badge').innerHTML = '<b></b>' + (live.environment === 'prod' ? 'Турнирный сервер' :
@@ -250,7 +255,7 @@ function render() {
   $('pilot-badge').textContent = running ? 'АКТИВЕН' : live.phase ? 'ОСТАНОВЛЕН' : '—';
   $('pilot-badge').classList.toggle('on', Boolean(running));
   $('turn-counter').textContent = num(arena?.turnNo);
-  renderMetrics({}, arena?.mice);
+  renderMetrics(arena);
   $('team-mode').value = draft.mode;
   $('team-mode').disabled = busy;
   $('profile-description').textContent = modes[draft.mode]?.[1] || '';
@@ -286,7 +291,13 @@ function render() {
           `<div class="event ${e.type === 'warn' || e.type === 'error' ? 'warn' : ''}"><time>${(e.turn ?? e.turnNo) == null ? 'API' : 'ХОД ' + String(e.turn ?? e.turnNo).padStart(3, '0')}</time><span>${esc(e.message)}</span></div>`,
       )
       .join('') || '<div class="event">Ожидание событий раунда.</div>';
-  map.render({ arena: arena || {}, known: plan?.known, plan, waypoint,
+  const known = plan?.known || live.known, rings = known?.rings;
+  $('ring-status').textContent = rings ? [
+    (rings.centerSource === 'exit' ? 'Центр по координатам выхода' : 'Оценка центра') + ' (' + rings.center.join(', ') + ')',
+    ...[[rings.outer, 'Внешнее'], [rings.inner, 'Внутреннее']].map(([r,name]) => name + ' ≈ ' +
+      r.radius.toLocaleString('ru-RU') + ' кл. ' + (r.source === 'corridor' ? '(по дуге)' : '(оценка)')),
+  ].join(' · ') : known?.spawnSites?.length ? 'Спавн отмечен. Для расчёта колец нужны ещё ориентиры.' : '';
+  map.render({ arena: arena || {}, known, plan, waypoint,
     personalWaypoint: options?.mouseOrders?.[selected]?.waypoint, selected, picking: Boolean(marking) });
   $('token').disabled = Boolean(live.running);
   $('token').required = !live.hasDefaultToken;
@@ -335,6 +346,7 @@ for (const [value, [name, hint]] of Object.entries(commands)) {
   $('commands').append(button);
 }
 $('team-mode').onchange = e => updateOption({ mode: e.target.value });
+$('live-env').onchange = () => { $('exit-x').value = $('exit-y').value = ''; };
 $('team-escort').onchange = e => updateOption({ escort: e.target.checked });
 $('team-formation').onchange = e => updateOption({ formation: e.target.checked });
 $('unit-mode').onchange = e => updateMouse({ mode: e.target.value || null });

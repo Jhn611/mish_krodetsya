@@ -39,6 +39,8 @@
 .roster-unit.departed { background: transparent; }
 .roster-unit.departed .unit-action { color: var(--dim); }
 .roster-note { margin: 0 16px 12px; }
+.ring-status { color: var(--dim); font-size: 11px; margin: 0 15px 10px; }
+.ring-status:empty { display: none; }
 .personal-control { display: grid; gap: 11px; padding-top: 0; }
 .personal-control .manual-switch { justify-content: flex-start; }
 .personal-control .control-note { margin-bottom: 0; }

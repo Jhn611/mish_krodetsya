@@ -1,4 +1,5 @@
 // The planner only sees the team's API observation. Coordinates are never assumed to start at zero.
+import { evacuationGoal, spawnCenter } from './evacuation.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
 const GOODS = ['coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps'];
@@ -19,6 +20,8 @@ class Atlas {
   spawns = new Set();
   exit = null;
   spawnOrigin = null;
+  spawnSites = [];
+  estimatedCenter = null;
   previous = new Map();
   histories = new Map();
   collisions = new Map();
@@ -71,9 +74,14 @@ class Atlas {
     if (t === this.observedTurn) return;
     const mice = a.mice || [];
     const present = new Set(mice.map(m => m.id));
-    if (mice.length === 10 && mice.every(m => !this.histories.has(m.id) && m.hp === 100 &&
-        !coinCount(m) && manhattan(m.position,mice[0].position) <= 9)) {
-      this.spawnOrigin = mice[0].position;
+    if (mice.length >= 3 && !this.histories.size && mice.every(m => m.hp === 100 && !m.immunityTurns &&
+        m.facing === 'up' && !coinCount(m) && !cheeseCount(m) && !Object.values(m.equipment || {}).some(Boolean) &&
+        manhattan(m.position,mice[0].position) <= 9)) {
+      this.spawnOrigin = [0,1].map(axis=>Math.round(mice.reduce((sum,m)=>sum+m.position[axis],0)/mice.length));
+      if (!this.spawnSites.some(p=>manhattan(p,this.spawnOrigin)<=9)) {
+        this.spawnSites.push(this.spawnOrigin);
+        this.estimatedCenter = spawnCenter(this.spawnSites);
+      }
       for (const mouse of mice) this.spawns.add(key(mouse.position));
     }
     for (const result of a.moves || []) {
@@ -111,9 +119,13 @@ class Atlas {
       node.goods = null;
       node.lastSeen = t;
       node.stops++;
+      const direction = HEADS.indexOf(m.facing);
+      if (direction >= 0) node.looked = (node.looked || 0) | (1<<direction);
       const old = this.histories.get(m.id);
       const stationary = old && old.turn === t-1 && old.i === node.i ? old.stationary+1 : 0;
-      this.histories.set(m.id, {turn: t, i: node.i, stationary});
+      const previous = this.previous.get(m.id);
+      const shortcutTurns = (old?.shortcutTurns || 0) + Number(!!previous?.shortcut && previous.turn === t-1);
+      this.histories.set(m.id, {turn: t, i: node.i, stationary, shortcutTurns});
     }
     for (const id of this.histories.keys()) if (!present.has(id)) this.histories.delete(id);
     for (const id of this.collisions.keys()) if (!present.has(id)) this.collisions.delete(id);
@@ -137,6 +149,7 @@ class Atlas {
   }
 
   midpoint() {
+    if (this.estimatedCenter) return this.estimatedCenter;
     if (!this.cells.length) return null;
     const [x1,y1,x2,y2] = this.bounds;
     return [Math.round((x1+x2)/2), Math.round((y1+y2)/2)];
@@ -340,7 +353,10 @@ function goalForMouse(c, m, start) {
   const reachable = focusNode && s.has(focusNode.i);
   const probeCenter = !exit && !rally && scouts.has(m.id);
   if (rally && reachable) return {id:focusNode.i, role:'rally', reason:'Двигаться к отметке капитана'};
-  if (!rally && forced && exit && reachable) return {id:focusNode.i, role:'evacuate', reason:finalRun ? 'Успеть сдать груз до конца раунда' : 'Доставить отряд и монеты к выходу'};
+  if (!rally && (forced || probeCenter)) {
+    const route = evacuationGoal(c,m,start);
+    if (route) return route;
+  }
   let best = null;
   const consider = (id,value,role,reason) => {
     if (!best || value > best.value) best = {id,value,role,reason};
@@ -371,7 +387,7 @@ function goalForMouse(c, m, start) {
       }
     }
     // With an unmapped exit or waypoint, target the frontier that leads toward it.
-    if (preferred && (forced || rally) && !reachable && (n.unknown > 0 || field[id] >= 0)) {
+    if (rally && !reachable && n.unknown > 0) {
       const proximity = rally || field[id] < 0 ? manhattan(n.pos,preferred) : field[id];
       const initial = !rally && field[start.i] >= 0 ? field[start.i] : manhattan(start.pos,preferred);
       const score = 160 + (initial-proximity)*1.1 - length*0.32 - Math.min(10,n.stops)*1.7;
@@ -386,11 +402,6 @@ function goalForMouse(c, m, start) {
       }
     }
     const probe = !exit && n.stops === 0;
-    if (probeCenter && (probe || n.unknown)) {
-      // Keep this a search target. A plausible geometric centre never becomes an exit fact.
-      const score = 350 + (manhattan(start.pos,midpoint)-manhattan(n.pos,midpoint))*1.6 - length*0.22 - Math.min(12,n.stops)*3;
-      consider(id,score,'explore','Проверить площадку у геометрического центра разведанной области');
-    }
     if (!n.unknown && !probe) continue;
     let score = (n.unknown ? 2.3 : 0.8) + Math.min(n.unknown,3)*0.35;
     score /= 1+turns*0.27+Math.min(4,n.stops)*1.8;
@@ -446,7 +457,7 @@ export function createPlanner() {
       } else scouts.clear();
       const search = new Search(atlas);
       const stepsLeft = Math.max(0,(options.turnLimit ?? 900)-arena.turnNo+1);
-      const context = {atlas, mode, exit, midpoint, field, search, claimed, pois, rallyId, waypoint, stepsLeft, squadSize:mice.length, scouts};
+      const context = {atlas, mode, exit, midpoint, field, search, claimed, pois, blocked, rallyId, waypoint, stepsLeft, squadSize:mice.length, scouts};
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
@@ -455,7 +466,7 @@ export function createPlanner() {
       for (const m of prioritized) {
         const origin = key(m.position), start = atlas.points.get(origin);
         blocked.delete(origin);
-        let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку';
+        let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку', shortcut = false;
         const enemyNear = enemies.some(e => valid(e.position) && manhattan(m.position,e.position) <= 7 && !(e.dashCooldown > 0));
         const guard = mode !== 'greedy' && shieldFacing(m,enemies);
         if (recall) { role = 'recall'; reason = 'Задержка остатка отряда обходится дороже отзыва'; }
@@ -472,7 +483,7 @@ export function createPlanner() {
           if (collision?.until >= arena.turnNo) forbidden.add(atlas.points.get(collision.at)?.i);
           search.run(m.position,forbidden,atlas.spawns.has(origin));
           const relaxTraps = () => {
-            if (!forbidden.size) return false;
+            if (!forbidden.size || mode === 'cautious') return false;
             const fallback = new Set(forbidden);
             for (const node of atlas.trapNodes || []) {
               if (!ballIds.has(node.i) && (node.trap === 'teleport' || m.hp > 50)) fallback.delete(node.i);
@@ -484,18 +495,22 @@ export function createPlanner() {
           };
           const destination = exit || (scouts.has(m.id) && midpoint);
           const endId = destination && atlas.points.get(key(destination))?.i;
-          let relaxed = false;
+          let relaxed = false, safeShortcut = null;
           if (typeof endId === 'number' && !search.has(endId) && !gear(m,'cap') &&
               (scouts.has(m.id) || field[start.i] >= 0 && (coinCount(m) >= 3 || mode === 'evacuate' ||
                 stepsLeft <= 12 || atlas.histories.get(m.id).stationary >= 2))) {
-            relaxed = relaxTraps();
+            if (exit && field[start.i] > (m.speed || 5)*20 && !waypoint) {
+              const candidate = evacuationGoal({...context,detourLength:field[start.i]},m,start);
+              if (candidate?.shortcut) safeShortcut = candidate;
+            }
+            if (!safeShortcut) relaxed = relaxTraps();
           }
           const strike = mode !== 'greedy' && mode !== 'evacuate' && !waypoint && stepsLeft > 3 &&
             attack(m,enemies,search,atlas,blocked,mode === 'cautious');
           if (strike) {
             cmd = strike.cmd; path = strike.path; target = strike.target; role = 'attack'; reason = 'Добить видимую мышь одним рывком';
           } else {
-            let goal = goalForMouse(context,m,start);
+            let goal = safeShortcut || goalForMouse(context,m,start);
             // The only remaining frontier can itself sit behind a known trap, before the
             // exit is first observed. Standing and turning cannot reveal a different corridor.
             if (!goal && !relaxed && relaxTraps()) goal = goalForMouse(context,m,start);
@@ -516,6 +531,8 @@ export function createPlanner() {
                 if (!blocked.has(key(path[stagger-1]))) path.length = stagger;
               }
               if (path.length) cmd.path = path;
+              else if (goal.facing) cmd.facing = goal.facing;
+              shortcut = goal.shortcut;
               role = goal.role; reason = goal.reason;
               if (role === 'collect' || role === 'explore') { claimed.add(goal.id); pois.push(target); }
             }
@@ -531,7 +548,7 @@ export function createPlanner() {
         blocked.add(key(end));
         if (path.length) claimed.add(atlas.points.get(key(end)).i);
         command.mice.push(cmd);
-        atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m)});
+        atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m),shortcut});
         decisions.push({id:m.id,role,reason,target,path});
       }
       for (const id of atlas.previous.keys()) if (!atlas.histories.has(id)) atlas.previous.delete(id);

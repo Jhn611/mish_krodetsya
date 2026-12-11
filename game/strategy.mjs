@@ -44,11 +44,16 @@ class Atlas {
   restore(known) {
     for (const p of known.cells || []) if (valid(p)) this.floor(p);
     for (const p of known.walls || []) if (valid(p)) this.wall(p);
-    for (const p of known.spawnCells || []) if (valid(p)) this.spawns.add(key(p));
+    const spawnCells=(known.spawnCells || []).filter(valid);
+    for (const p of spawnCells) this.spawns.add(key(p));
     this.spawnSites = (known.spawnSites || []).filter(valid).map(p => p.slice(0, 2));
     for (const site of this.spawnSites) {
-      const tiles=(known.spawnCells || []).filter(p=>valid(p) && manhattan(site,p)<=9);
-      this.spawnRooms.push(new SpawnRoom(site,tiles));
+      // The site is a rounded mean and may not itself be a spawn tile.
+      // Nearby doors across public floor can belong to an entirely different room.
+      const nearest=spawnCells.reduce((best,p)=>!best || manhattan(site,p)<manhattan(site,best) ? p : best,null);
+      const room=new SpawnRoom(site,nearest && manhattan(site,nearest)<=9 ? [nearest] : []);
+      room.connectSpawnTiles(this);
+      this.spawnRooms.push(room);
     }
     if (valid(known.confirmedExit)) this.exit = this.floor(known.confirmedExit).pos;
   }
@@ -101,7 +106,8 @@ class Atlas {
     let freshRoom=null;
     if (spawn) {
       this.spawnOrigin = spawn;
-      freshRoom=this.spawnRooms.find(room=>manhattan(room.center,spawn)<=9);
+      freshRoom=this.spawnRooms.find(room=>mice.some(m=>room.known.has(key(m.position)))) ||
+        this.spawnRooms.find(room=>!room.known.size && manhattan(room.center,spawn)<=9);
       if (!freshRoom) this.spawnRooms.push(freshRoom=new SpawnRoom(spawn,[]));
       for (const mouse of mice) {
         freshRoom.include(mouse.position);
@@ -144,6 +150,7 @@ class Atlas {
     if (markedExit) this.exit = markedExit.slice(0, 2);
     if (!this.spawnOrigin && mice.length) this.spawnOrigin = mice[0].position;
     const moves=new Map((a.moves || []).map(r=>[r.mouseId,r]));
+    const residentRooms=new Set();
     for (const m of mice) {
       const node = this.floor(m.position);
       node.goods = null;
@@ -168,12 +175,14 @@ class Atlas {
       if (room && !m.immunityTurns) {
         room.include(m.position);
         this.spawns.add(key(m.position));
+        residentRooms.add(room);
       } else room=null;
       const stationary = old && old.turn === t-1 && old.i === node.i ? old.stationary+1 : 0;
       const previous = this.previous.get(m.id);
       const shortcutTurns = (old?.shortcutTurns || 0) + Number(!!previous?.shortcut && previous.turn === t-1);
       this.histories.set(m.id, {turn: t, i: node.i, hp:m.hp, room, departedRoom, stationary, shortcutTurns});
     }
+    for (const room of residentRooms) room.connectSpawnTiles(this);
     for (const id of this.histories.keys()) if (!present.has(id)) this.histories.delete(id);
     for (const id of this.collisions.keys()) if (!present.has(id)) this.collisions.delete(id);
     for (const type of GOODS) {

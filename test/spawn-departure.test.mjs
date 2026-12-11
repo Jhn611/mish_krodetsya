@@ -18,8 +18,12 @@ const walls=[...new Set(cells.flatMap(([x,y])=>directions.map(([dx,dy])=>posKey(
 const own=(id,position,speed=5)=>({id,position,speed,hp:100,facing:'up',immunityTurns:0,pocket:{coins:0,cheese:0},equipment:{}});
 const arena=(turnNo,mice,more={})=>({roundId:'start-room',turnNo,mice,cells,walls,...more});
 
-function tryDeparture(speed,options) {
-  const p=createPlanner();
+function tryDeparture(speed,options,doorTiles=[],foreignSpawn=null) {
+  const boundary=new Set(doorTiles.map(posKey));
+  const inside=p=>room(p) || boundary.has(posKey(p));
+  const spawnCells=foreignSpawn ? [...doorTiles,foreignSpawn] : doorTiles;
+  const checkpoint=spawnCells.length ? {roundId:'start-room',turnNo:1,known:{cells,walls,spawnCells}} : undefined;
+  const p=createPlanner(checkpoint);
   const mice=starts.map((pos,i)=>own('m'+i,pos,speed));
   p.plan(arena(5,mice,{cells:floor}),options);
   for (let i=0;i<mice.length;i++) mice[i].position=trapped[i];
@@ -35,7 +39,8 @@ function tryDeparture(speed,options) {
       let prev=m.position;
       for (const q of path) {
         assert.ok(open.has(posKey(q)) && directions.some(([dx,dy])=>prev[0]+dx===q[0] && prev[1]+dy===q[1]));
-        assert.ok(room(prev) || !room(q),'a departing route cannot re-enter the spawn');
+        assert.ok(inside(prev) || !inside(q),'a departing route cannot re-enter the spawn');
+        assert.notDeepEqual(q,foreignSpawn,'a different spawn across a corridor remains forbidden');
         prev=q;
       }
       routes.set(m,path.map(posKey));
@@ -45,7 +50,7 @@ function tryDeparture(speed,options) {
     for (const m of mice) {
       const cmd=r.command.mice.find(c=>c.id===m.id), route=routes.get(m);
       const prev=m.position, end=route.length ? route.at(-1).split(',').map(Number) : prev;
-      if (room(prev) && !room(end)) { m.immunityTurns=5; left.add(m.id); }
+      if (inside(prev) && !inside(end)) { m.immunityTurns=5; left.add(m.id); }
       else m.immunityTurns=Math.max(0,m.immunityTurns-1);
       m.position=end;
       if (route.length) {
@@ -66,6 +71,26 @@ test('incompletely surveyed spawn lets all five mice leave through the same narr
     assert.equal(result.left,5);
     assert.ok(result.turns<=4);
   }
+});
+
+test('a door discovered from outside in a previous expedition is traversable by its current residents', () => {
+  // In round 18518-b23bb3 the only doors at turns 482 and 507 had
+  // previously rejected entry from the corridor. The new squad occupied
+  // adjacent room squares, and could not leave without crossing that door.
+  for (const orders of [{mode:'evacuate'},{mode:'balanced',command:'escape'}]) {
+    const result=tryDeparture(5,orders,[[1,3],[1,4]],[1,12]);
+    assert.equal(result.left,5);
+    assert.ok(result.turns<=6);
+  }
+});
+
+test('restoring a room keeps another recorded spawn across a short public corridor out of bounds', () => {
+  const foreign=[1,6];
+  const p=createPlanner({roundId:'start-room',turnNo:4,known:{cells,walls,spawnSites:[[1,1]],spawnCells:[...starts,foreign]}});
+  const r=p.plan(arena(5,[own('resident',[1,2],12)]),{command:'escape'});
+  const route=r.command.mice[0].path;
+  assert.ok(route?.some(pos=>!room(pos)));
+  assert.ok(!route.some(pos=>posKey(pos)===posKey(foreign)));
 });
 
 test('a slow squad can cross its own room in multiple turns without re-entering it from outside', () => {

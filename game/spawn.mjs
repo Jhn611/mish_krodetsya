@@ -21,6 +21,20 @@ export class SpawnRoom {
     this.bounds[2]=Math.max(this.bounds[2],p[0]);
     this.bounds[3]=Math.max(this.bounds[3],p[1]);
   }
+  connectSpawnTiles(atlas) {
+    // A previous expedition may have found this door from the forbidden side.
+    // Follow only touching, observed spawn tiles from this room's residents.
+    // Set iteration also visits tiles added along a multi-cell doorway.
+    for (const cell of this.known) {
+      const node=atlas.points.get(cell);
+      if (!node) continue;
+      for (const id of node.near) {
+        if (id<0) continue;
+        const pos=atlas.nodes[id].pos, next=key(pos);
+        if (atlas.spawns.has(next) && !this.known.has(next) && !this.exits.has(next)) this.include(pos);
+      }
+    }
+  }
   near(p) {
     const [x1,y1,x2,y2]=this.bounds;
     return p[0]>=x1-1 && p[0]<=x2+1 && p[1]>=y1-1 && p[1]<=y2+1;

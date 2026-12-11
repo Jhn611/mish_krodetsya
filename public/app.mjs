@@ -1,8 +1,5 @@
-import { createSimulation } from '../game/simulator.mjs';
-import { createPlanner } from '../game/strategy.mjs';
 import { esc, hydrate, icon, spriteSvg } from './art.mjs';
 import { createMap } from './map.mjs';
-import { setupLab } from './lab.mjs';
 
 const $ = (id) => document.getElementById(id);
 const pad = (n) => String(n).padStart(2, '0');
@@ -29,65 +26,12 @@ const phaseNames = {
   retrying: 'Повтор запроса',
   error: 'Ошибка',
 };
-const local = { seed: 42, limit: 900, mode: 'balanced', waypoint: null, speed: 1, centerKnown: true };
-let sim,
-  planner,
-  world,
-  localArena,
-  localPlan,
-  live = {},
-  source = 'live',
-  tab = 'arena';
-let playing = false,
-  timer = null,
-  full = true,
-  marking = false,
-  selected = null,
-  slots = [],
-  slotGeneration = '',
-  busy = false,
-  liveRevision = 0;
-let toastTimer,
-  localAvailable = true,
-  previousRound = null;
-let diagnosticResource = null;
-let localJournal;
-
-function showJournalFile() {
-  const file = source === 'live' ? live.logFile : localJournal?.file;
-  const error = source === 'live' ? live.logError : localJournal?.error;
-  const node = $('journal-file');
-  node.hidden = !file && !error;
-  node.textContent = [file, error].filter(Boolean).join(' · ');
-}
-
-async function flushLocalJournal(session) {
-  if (session.sending || session.retryTimer) return;
-  session.sending = true;
-  while (session.records.length) {
-    try {
-      const result = await api('simulation-log', session.records[0], { signal: AbortSignal.timeout(8000), keepalive: true });
-      session.file = result.file;
-      session.error = null;
-      session.records.shift();
-    } catch (error) {
-      session.error = 'Запись ожидает повтора: ' + error.message;
-      session.retryTimer = setTimeout(() => {
-        session.retryTimer = null;
-        void flushLocalJournal(session);
-      }, 3000);
-      break;
-    }
-    if (session === localJournal) showJournalFile();
-  }
-  session.sending = false;
-  if (session === localJournal) showJournalFile();
-}
-
-function queueLocalRecord(fields) {
-  localJournal.records.push({ sessionId: localJournal.id, ...fields });
-  void flushLocalJournal(localJournal);
-}
+let live = {};
+let selectedMode = 'balanced';
+let marking = false, selected = null, slots = [], slotGeneration = '';
+let busy = false, polling = false, liveRevision = 0;
+let toastTimer, previousRound = null, diagnosticResource = null;
+let localAvailable = false;
 
 function feedback(message) {
   $('toast').hidden = false;
@@ -100,104 +44,12 @@ function feedback(message) {
 function buttonLabel(node, name, label) {
   node.innerHTML = icon(name) + '<span>' + esc(label) + '</span>';
 }
-function linkTab(page, updateHash = true) {
-  tab = ['arena', 'lab', 'live'].includes(page) ? page : 'arena';
-  for (const key of ['arena', 'lab', 'live']) $(key + '-page').hidden = key !== tab;
-  document.querySelectorAll('[data-tab]').forEach((b) => {
-    const on = b.dataset.tab === tab;
-    b.classList.toggle('active', on);
-    b.setAttribute('aria-current', on ? 'page' : 'false');
-  });
-  if (updateHash && location.hash !== '#' + tab) history.pushState(null, '', '#' + tab);
-  if (tab === 'arena') render();
-}
-function planLocal() {
-  localPlan = sim.done
-    ? { ...localPlan, decisions: [], command: null }
-    : planner.plan(localArena, {
-        mode: local.mode,
-        waypoint: local.waypoint,
-        exit: local.centerKnown ? world.center : null,
-        turnLimit: local.limit,
-      });
-}
-function reset(seed) {
-  pause();
-  if (localJournal?.started && !sim.done) queueLocalRecord({ kind: 'end' });
-  localJournal = { id: crypto.randomUUID(), records: [], sending: false, started: false, file: null, error: null };
-  local.seed = seed;
-  local.waypoint = null;
-  sim = createSimulation({ seed, maxTurns: local.limit });
-  planner = createPlanner();
-  world = sim.inspect();
-  localArena = sim.arena();
-  planLocal();
-  full = true;
-  selected = null;
-  marking = false;
-  slots = [];
-  slotGeneration = '';
-  map.fit();
-  render();
-}
-function pause() {
-  playing = false;
-  clearTimeout(timer);
-  timer = null;
-}
-function step(command = localPlan?.command) {
-  if (sim.done || source !== 'local') return;
-  const { roundId, turnNo } = localArena;
-  const previousEvent = world.events.at(-1);
-  const fromPlanner = command === localPlan.command;
-  const decisions = fromPlanner ? localPlan.decisions : [];
-  localArena = sim.step(command);
-  world = sim.inspect();
-  const firstEvent = localJournal.started ? world.events.indexOf(previousEvent) + 1 : 0;
-  localJournal.started = true;
-  queueLocalRecord({
-    kind: 'turn', roundId, turnNo, playedAt: new Date().toISOString(), seed: local.seed,
-    maxTurns: local.limit, centerKnown: local.centerKnown, mode: local.mode, waypoint: local.waypoint,
-    actor: fromPlanner ? 'autopilot' : 'captain', command, decisions,
-    moves: localArena.moves, trapEvents: localArena.trapEvents, events: world.events.slice(firstEvent),
-    mice: localArena.mice, stats: world.stats, done: sim.done,
-  });
-  planLocal();
-  if (sim.done) {
-    pause();
-    feedback('Раунд завершён. Итог: ' + num(world.stats.score) + ' очк.');
-  }
-  render();
-}
-function tick() {
-  if (!playing) return;
-  try {
-    step();
-    if (playing) timer = setTimeout(tick, 1500 / local.speed);
-  } catch (error) {
-    pause();
-    feedback(error.message);
-    render();
-  }
-}
-function play() {
-  if (playing) {
-    pause();
-    render();
-    return;
-  }
-  if (sim.done) reset(local.seed);
-  playing = true;
-  tick();
-}
-
-async function api(path, body, options = {}) {
+async function api(path, body) {
   const response = await fetch('/control/' + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
-    ...options,
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Ошибка локального сервера');
@@ -211,7 +63,7 @@ function liveOptions() {
   if (!Number.isSafeInteger(limit) || limit < 1)
     throw new Error('Укажите положительный номер последнего хода.');
   return {
-    mode: live.options?.mode || local.mode,
+    mode: selectedMode,
     waypoint: live.options?.waypoint ?? null,
     exit: x ? [Number(x), Number(y)] : null,
     turnLimit: limit,
@@ -227,88 +79,56 @@ function updateLiveForms() {
 function gotLive(state) {
   const firstState = !live.phase;
   const started = state.running && !live.running;
-  const newRound = state.arena?.roundId && previousRound && state.arena.roundId !== previousRound;
-  if (state.arena) previousRound = state.arena.roundId;
+  const round = state.arena?.roundId;
+  const newRound = round && previousRound && round !== previousRound;
+  if (round) previousRound = round;
   live = state;
-  if (started) {
-    pause();
-    source = 'live';
-    slots = [];
-    selected = null;
-    slotGeneration = '';
+  if (firstState || started || newRound) updateLiveForms();
+  if ((firstState || state.running) && state.options?.mode) selectedMode = state.options.mode;
+  if (started || newRound) {
     marking = false;
-    map.fit();
-    updateLiveForms();
-  }
-  if (firstState && !started) updateLiveForms();
-  if (newRound) {
-    updateLiveForms();
-    slots = [];
     selected = null;
-    marking = false;
+    slots = [];
     map.fit();
   }
-  renderLive();
-  if (tab === 'arena' && source === 'live') render();
+  if (!live.running) marking = false;
+  render();
 }
 async function sync() {
-  if (busy) return;
-  const seq = liveRevision;
+  if (busy || polling) return;
+  const revision = liveRevision;
+  polling = true;
   try {
-    const s = await api('state');
-    if (seq !== liveRevision || busy) return;
+    const state = await api('state');
+    if (revision !== liveRevision) return;
     localAvailable = true;
-    gotLive(s);
+    gotLive(state);
   } catch {
-    localAvailable = false;
-    renderLive();
-    if (source === 'live') render();
+    if (revision === liveRevision) {
+      localAvailable = false;
+      render();
+    }
+  } finally {
+    polling = false;
   }
 }
 async function editLive(action) {
   if (busy) return;
   busy = true;
   liveRevision++;
+  render();
   try {
     await action();
   } catch (error) {
     feedback(error.message);
   } finally {
     busy = false;
-    renderLive();
     render();
   }
 }
 function updateOption(part) {
   marking = false;
-  if (source === 'live') {
-    if (live.running) void editLive(async () => gotLive(await api('options', { ...live.options, ...part })));
-    return;
-  }
-  Object.assign(local, part);
-  planLocal();
-  render();
-}
-function current() {
-  if (source === 'live') {
-    const arena = live.arena || {};
-    return {
-      arena,
-      plan: live.plan,
-      opts: live.options || {},
-      stats: {},
-      events: live.log || [],
-      isLive: true,
-    };
-  }
-  return {
-    arena: localArena,
-    plan: localPlan,
-    opts: local,
-    stats: world.stats,
-    events: world.events,
-    isLive: false,
-  };
+  if (live.running) void editLive(async () => gotLive(await api('options', { ...live.options, ...part })));
 }
 function renderMetrics(s, mice) {
   const stats = [
@@ -332,7 +152,7 @@ function renderSquad(arena, plan) {
     return;
   }
   const mice = arena.mice || [];
-  const generation = source + '|' + (arena.roundId || '');
+  const generation = arena.roundId;
   if (
     generation !== slotGeneration ||
     (mice.length && slots.length && !mice.some((m) => slots.includes(m.id)))
@@ -362,72 +182,44 @@ function renderSquad(arena, plan) {
       : 'Ожидание появления отряда.';
 }
 function render() {
-  const { arena, plan, opts, stats, events, isLive } = current();
-  const active = isLive ? live.running : playing;
-  const snapshot = isLive && arena.roundId && !live.running;
-  document.body.classList.toggle('live-mode', isLive);
-  $('env-badge').innerHTML =
-    '<b></b>' + (!isLive ? 'Тренажёр' : live.environment === 'prod' ? 'Турнирный сервер' :
-      live.environment === 'test' ? 'Тестовый сервер' : 'Арена жюри');
-  $('round-sub').innerHTML = isLive
-    ? `${snapshot ? 'Последний полученный ход' : 'Сервер жюри'} <span class="sep">/</span> ${esc(arena.roundId || 'Ожидание арены')} <span class="sep">/</span> <a href="https://gamethon.datsteam.dev/datsescape/stats" target="_blank" rel="noopener">Турнирная статистика ↗</a>`
-    : `Локальная симуляция <span class="sep">/</span> Карта <span class="mono">#${String(local.seed).padStart(4, '0')}</span><span class="sep">/</span>${local.centerKnown ? 'Выход задан' : 'Поиск выхода'}`;
-  $('step').hidden = isLive;
-  $('step').disabled = !isLive && sim.done;
-  buttonLabel(
-    $('play'),
-    isLive ? 'plug' : playing ? 'pause' : sim.done ? 'reset' : 'play',
-    isLive
-      ? 'К подключению'
-      : playing
-        ? 'Пауза'
-        : sim.done
-          ? 'Ещё раз'
-          : 'Запустить',
-  );
-  $('map-state').textContent = isLive
-    ? !localAvailable
-      ? 'НЕТ СВЯЗИ'
-      : snapshot ? 'СНИМОК' : (phaseNames[live.phase] || 'Ожидание').toUpperCase()
-    : playing
-      ? 'В ИГРЕ'
-      : sim.done
-        ? 'ЗАВЕРШЕНО'
-        : 'ПАУЗА';
-  $('map-size').textContent = isLive ? 'ОБЗОР ОТРЯДА' : world.width + ' × ' + world.height;
-  $('pilot-badge').textContent = active ? 'АКТИВЕН' : isLive ? live.phase ? 'ОСТАНОВЛЕН' : '—' : sim.done ? 'ФИНИШ' : 'ГОТОВ';
-  $('pilot-badge').classList.toggle('on', Boolean(active));
-  $('map-view').disabled = isLive;
-  $('map-view').querySelector('span').textContent = !isLive && full ? 'Вся карта' : 'Обзор отряда';
-  $('turn-counter').textContent = isLive ? num(arena.turnNo) : num(arena.turnNo) + ' / ' + num(local.limit);
-  $('turn-progress').parentElement.hidden = isLive;
-  if (!isLive) $('turn-progress').style.width = 100 * Math.min(1, arena.turnNo / local.limit) + '%';
-  renderMetrics(stats, arena.roundId ? arena.mice || [] : null);
+  const { arena = null, options, log = [], running, plan } = live;
+  const waypoint = options?.waypoint;
+  const snapshot = arena?.roundId && !running;
+  $('env-badge').innerHTML = '<b></b>' + (live.environment === 'prod' ? 'Турнирный сервер' :
+    live.environment === 'test' ? 'Тестовый сервер' : 'Арена жюри');
+  $('round-sub').innerHTML =
+    `${snapshot ? 'Последний полученный ход' : 'Сервер жюри'} <span class="sep">/</span> ${esc(arena?.roundId || 'Ожидание арены')} <span class="sep">/</span> <a href="https://gamethon.datsteam.dev/datsescape/stats" target="_blank" rel="noopener">Турнирная статистика ↗</a>`;
+  buttonLabel($('play'), running ? 'stop' : 'play', running ? 'Остановить автопилот' : 'Запустить автопилот');
+  $('play').disabled = busy || !live.phase || (!localAvailable && !running);
+  $('map-state').textContent = !localAvailable && live.phase ? 'НЕТ СВЯЗИ' :
+    snapshot ? 'СНИМОК' : (phaseNames[live.phase] || 'Ожидание').toUpperCase();
+  $('pilot-badge').textContent = running ? 'АКТИВЕН' : live.phase ? 'ОСТАНОВЛЕН' : '—';
+  $('pilot-badge').classList.toggle('on', Boolean(running));
+  $('turn-counter').textContent = num(arena?.turnNo);
+  renderMetrics({}, arena?.mice);
   for (const b of $('modes').children) {
-    b.classList.toggle('selected', b.dataset.mode === (opts.mode || 'balanced'));
+    b.classList.toggle('selected', b.dataset.mode === selectedMode);
     b.setAttribute('aria-pressed', b.classList.contains('selected'));
-    b.disabled = isLive && !live.running;
+    b.disabled = busy;
   }
-  for (const b of $('speeds').children) {
-    b.classList.toggle('selected', Number(b.dataset.speed) === local.speed);
-    b.setAttribute('aria-pressed', b.classList.contains('selected'));
-  }
-  $('waypoint').disabled = isLive && !live.running;
-  $('waypoint').classList.toggle('active', marking || Boolean(opts.waypoint));
-  $('waypoint').querySelector('span').textContent = opts.waypoint
-    ? 'Снять отметку ' + opts.waypoint.join(', ')
+  $('waypoint').disabled = !running || busy;
+  $('waypoint').classList.toggle('active', marking || Boolean(waypoint));
+  $('waypoint').querySelector('span').textContent = waypoint
+    ? 'Снять отметку ' + waypoint.join(', ')
     : marking
       ? 'Отменить выбор цели'
       : 'Указать цель на карте';
   $('operator-hint').textContent = marking ? 'Выберите проходимую клетку для разведчика.' : '';
-  renderSquad(arena, plan);
-  const remaining = (arena.mice || []).length;
-  $('recall-row').hidden = remaining < 1 || remaining > 3 || (isLive ? !live.running : sim.done);
-  $('recall').disabled = isLive && live.recallPending;
-  $('log-count').textContent = events.length ? 'Записей: ' + events.length : '';
-  showJournalFile();
+  renderSquad(arena || {}, plan);
+  const remaining = arena?.mice?.length || 0;
+  $('recall-row').hidden = !running || remaining < 1 || remaining > 3;
+  $('recall').disabled = busy || live.recallPending;
+  $('log-count').textContent = log.length ? 'Записей: ' + log.length : '';
+  const file = $('journal-file');
+  file.hidden = !live.logFile && !live.logError;
+  file.textContent = [live.logFile, live.logError].filter(Boolean).join(' · ');
   $('events').innerHTML =
-    events
+    log
       .slice(-18)
       .reverse()
       .map(
@@ -435,25 +227,12 @@ function render() {
           `<div class="event ${e.type === 'warn' || e.type === 'error' ? 'warn' : ''}"><time>${(e.turn ?? e.turnNo) == null ? 'API' : 'ХОД ' + String(e.turn ?? e.turnNo).padStart(3, '0')}</time><span>${esc(e.message)}</span></div>`,
       )
       .join('') || '<div class="event">Ожидание событий раунда.</div>';
-  map.render({
-    world: isLive ? null : world,
-    arena,
-    known: plan?.known,
-    full: full && !isLive,
-    plan,
-    waypoint: opts.waypoint,
-    selected,
-  });
-}
-function renderLive() {
-  $('live-phase').textContent = (phaseNames[live.phase] || 'Отключено').toUpperCase();
-  $('live-phase').classList.toggle('on', Boolean(live.running));
+  map.render({ arena: arena || {}, known: plan?.known, plan, waypoint, selected });
   $('token').disabled = Boolean(live.running);
   $('token').required = !live.hasDefaultToken;
   $('token').placeholder = live.hasDefaultToken ? 'Уже настроен. Введите для замены' : 'X-Auth-Token';
-  $('live-env').disabled = Boolean(live.running);
-  $('live-start').hidden = Boolean(live.running);
-  $('live-stop').hidden = !live.running;
+  $('live-env').disabled = Boolean(live.running) || busy;
+  $('live-save').disabled = busy;
   $('live-save').hidden = !live.running;
   $('live-info').innerHTML =
     `<dl class="stats-dl"><dt>Локальный сервер</dt><dd>${localAvailable ? 'Доступен' : 'Нет связи'}</dd><dt>Фаза</dt><dd>${esc(phaseNames[live.phase] || 'Отключено')}</dd><dt>Запросы к жюри</dt><dd>${num(live.requests ?? 0)}</dd><dt>Принято пакетов</dt><dd>${num(live.movesSent ?? 0)}</dd><dt>Пропущено окон хода</dt><dd>${num(live.missedDeadlines ?? 0)}</dd></dl>${live.lastError ? '<p class="negative">' + esc(live.lastError) + '</p>' : ''}`;
@@ -469,7 +248,7 @@ const map = createMap(
       updateOption({ waypoint: pos });
       return;
     }
-    const m = current().arena.mice?.find((m) => m.position[0] === pos[0] && m.position[1] === pos[1]);
+    const m = live.arena?.mice?.find((m) => m.position[0] === pos[0] && m.position[1] === pos[1]);
     if (m) {
       selected = m.id;
       render();
@@ -484,47 +263,18 @@ const map = createMap(
 );
 
 hydrate();
-function openTraining(settings) {
-  if (live.running) {
-    feedback('Для разбора в арене сначала остановите сетевой автопилот.');
-    return;
-  }
-  source = 'local';
-  local.mode = settings.mode;
-  local.limit = settings.turns;
-  local.centerKnown = settings.centerKnown;
-  $('seed').value = settings.seed;
-  $('sim-limit').value = settings.turns;
-  $('sim-center').checked = settings.centerKnown;
-  reset(settings.seed);
-  linkTab('arena');
-}
-setupLab(openTraining);
-$('open-training').onclick = () => openTraining({
-  mode: local.mode, turns: local.limit, centerKnown: local.centerKnown, seed: local.seed,
-});
-$('show-official').onclick = () => {
-  pause();
-  source = 'live';
-  marking = false;
-  map.fit();
-  render();
-};
 $('modes').innerHTML = Object.entries(modes)
   .map(
     ([key, [name, sub]]) =>
       `<button class="mode" data-mode="${key}"><i>${icon(key)}</i><div><strong>${name}</strong><small>${sub}</small></div><span class="radio"></span></button>`,
   )
   .join('');
-$('speeds').innerHTML = [1, 2, 4, 8].map((n) => `<button data-speed="${n}">${n}×</button>`).join('');
 $('modes').onclick = (e) => {
-  const b = e.target.closest('[data-mode]');
-  if (b) updateOption({ mode: b.dataset.mode });
-};
-$('speeds').onclick = (e) => {
-  const b = e.target.closest('[data-speed]');
-  if (b) {
-    local.speed = Number(b.dataset.speed);
+  const button = e.target.closest('[data-mode]');
+  if (!button || busy) return;
+  if (live.running) updateOption({ mode: button.dataset.mode });
+  else {
+    selectedMode = button.dataset.mode;
     render();
   }
 };
@@ -536,52 +286,54 @@ $('squad').onclick = (e) => {
   }
 };
 $('waypoint').onclick = () => {
-  if (current().opts.waypoint) updateOption({ waypoint: null });
+  if (live.options?.waypoint) updateOption({ waypoint: null });
   else {
     marking = !marking;
     render();
   }
 };
-$('seed-form').onsubmit = (e) => {
-  e.preventDefault();
-  local.limit = Number($('sim-limit').value);
-  local.centerKnown = $('sim-center').checked;
-  reset(Number($('seed').value));
-};
 $('recall').onclick = () => {
-  const { arena, isLive } = current(),
-    mice = arena.mice || [];
-  if (!mice.length || mice.length > 3) return;
+  const mice = live.arena?.mice || [];
+  if (!live.running || !mice.length || mice.length > 3) return;
   const cargo = mice.reduce((s, m) => s + (m.pocket?.coins || 0), 0);
-  if (
-    !confirm(
-      `Отозвать мышей: ${mice.length}? Будут потеряны монеты (${cargo}) и начислен штраф за потери похода.`,
-    )
-  )
-    return;
-  if (isLive) {
+  if (confirm(`Отозвать мышей: ${mice.length}? Будут потеряны монеты (${cargo}) и начислен штраф за потери похода.`)) {
     void editLive(async () => {
       gotLive(await api('recall', {}));
       feedback('Отзыв запрошен на ближайший доступный ход.');
     });
-    return;
   }
-  step({ roundId: arena.roundId, turnNo: arena.turnNo, recall: true, mice: [] });
 };
+
+function checkedOptions() {
+  if (!$('live-form').checkValidity()) {
+    $('advanced-settings').open = true;
+    $('live-form').reportValidity();
+    return null;
+  }
+  try {
+    return liveOptions();
+  } catch (error) {
+    $('advanced-settings').open = true;
+    feedback(error.message);
+    return null;
+  }
+}
 $('play').onclick = () => {
-  if (source === 'local') {
-    play();
+  if (live.running) {
+    void editLive(async () => {
+      gotLive(await api('stop', {}));
+      feedback('Автопилот остановлен.');
+    });
     return;
   }
-  linkTab('live');
-};
-$('step').onclick = () => {
-  pause();
-  step();
-};
-$('map-view').onclick = () => {
-  full = !full;
-  render();
+  const options = checkedOptions();
+  if (!options) return;
+  options.waypoint = null;
+  void editLive(async () => {
+    const state = await api('start', { environment: $('live-env').value, token: $('token').value, options });
+    $('token').value = '';
+    gotLive(state);
+  });
 };
 $('expand').onclick = async () => {
   try {
@@ -594,8 +346,6 @@ $('expand').onclick = async () => {
 $('zoom-in').onclick = () => map.change(1);
 $('zoom-out').onclick = () => map.change(-1);
 $('zoom-fit').onclick = () => map.fit();
-document.querySelectorAll('[data-tab]').forEach((b) => (b.onclick = () => linkTab(b.dataset.tab)));
-window.addEventListener('hashchange', () => linkTab(location.hash.slice(1), false));
 $('help').onclick = () => $('guide').showModal();
 $('close-guide').onclick = () => $('guide').close();
 document.addEventListener('keydown', (e) => {
@@ -606,31 +356,19 @@ document.addEventListener('keydown', (e) => {
 });
 $('live-form').onsubmit = (e) => {
   e.preventDefault();
-  void editLive(async () => {
-    const options = liveOptions();
-    options.waypoint = null;
-    options.mode = local.mode;
-    const s = await api('start', { environment: $('live-env').value, token: $('token').value, options });
-    $('token').value = '';
-    gotLive(s);
-    linkTab('arena');
-  });
-};
-$('live-stop').onclick = () =>
-  void editLive(async () => {
-    gotLive(await api('stop', {}));
-    feedback('Автопилот остановлен.');
-  });
-$('live-save').onclick = () =>
-  void editLive(async () => {
-    gotLive(await api('options', liveOptions()));
+  if (!live.running) return;
+  const options = checkedOptions();
+  if (options) void editLive(async () => {
+    gotLive(await api('options', options));
     feedback('Настройки приняты.');
   });
+};
 for (const resource of ['rounds', 'logs'])
   $('api-' + resource).onclick = async () => {
     if (diagnosticResource) return;
     if (!live.running && !live.hasDefaultToken && !$('token').value.trim()) {
       feedback('Введите токен команды.');
+      $('advanced-settings').open = true;
       $('token').focus();
       return;
     }
@@ -665,7 +403,6 @@ for (const resource of ['rounds', 'logs'])
       diagnosticResource = null;
     }
   };
-linkTab(location.hash.slice(1), false);
-renderLive();
+render();
 void sync();
 setInterval(() => void sync(), 1200);

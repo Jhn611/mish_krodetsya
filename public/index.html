@@ -8,17 +8,12 @@
     <link rel="icon" href="/public/mark.svg" type="image/svg+xml" />
     <link rel="stylesheet" href="/public/style.css" />
   </head>
-  <body class="live-mode">
+  <body>
     <header class="top">
       <div class="top-inner">
-        <a class="brand" href="#arena" aria-label="DatsEscape, арена"
+        <a class="brand" href="#arena-page" aria-label="DatsEscape, арена"
           ><img src="/public/mark.svg" alt="" /><span>DATS<span>ESCAPE</span></span></a
         >
-        <nav aria-label="Основная навигация">
-          <button data-tab="arena" class="active"><i data-i="radar"></i>Арена</button>
-          <button data-tab="lab"><i data-i="chart"></i>Испытания</button>
-          <button data-tab="live"><i data-i="plug"></i>Подключение</button>
-        </nav>
         <div class="top-right">
           <span class="status" id="env-badge"><b></b>Арена жюри</span
           ><button id="help" class="icon-btn" title="Справка по игре" aria-label="Справка по игре">
@@ -36,9 +31,13 @@
             <p id="round-sub">Ожидание арены</p>
           </div>
           <div class="actions">
-            <button class="btn local-only" id="show-official"><i data-i="radar"></i>Арена жюри</button>
-            <button class="btn" id="step" hidden><i data-i="step"></i>Один ход</button
-            ><button id="play" class="btn primary"><i data-i="plug"></i>К подключению</button>
+            <select id="live-env" aria-label="Игровой сервер">
+              <option value="test">Тестовый сервер</option>
+              <option value="prod">Турнирный сервер</option>
+            </select>
+            <button type="button" id="play" class="btn primary" disabled>
+              <i data-i="play"></i>Запустить автопилот
+            </button>
           </div>
         </div>
         <div class="metrics" id="metrics"></div>
@@ -48,9 +47,8 @@
               <div class="panel-head">
                 <h2><i data-i="scan"></i>Карта арены</h2>
                 <div class="map-actions">
-                  <button id="map-view" class="sub-btn">
-                    <i data-i="eye"></i><span>Вся карта</span><i data-i="switch"></i></button
-                  ><button
+                  <span class="map-view-label"><i data-i="eye"></i>Обзор отряда</span>
+                  <button
                     id="expand"
                     title="Развернуть карту"
                     aria-label="Развернуть карту"
@@ -63,7 +61,6 @@
               <div class="map-stage" id="map-stage">
                 <canvas id="map" aria-label="Карта лабиринта, отряд, маршруты и ресурсы"></canvas>
                 <div class="map-tag"><b></b><span id="map-state">ОЖИДАНИЕ</span></div>
-                <div class="map-topright" id="map-size"></div>
                 <div class="map-coords" id="coords">X — &nbsp; Y —</div>
                 <div class="zoom">
                   <button id="zoom-out" title="Уменьшить" aria-label="Уменьшить">−</button
@@ -80,7 +77,6 @@
                 <div>
                   <span><i data-i="timer"></i>Ход раунда</span><strong id="turn-counter"></strong>
                 </div>
-                <div class="progress-line"><span id="turn-progress"></span></div>
               </div>
             </section>
             <section class="panel">
@@ -96,20 +92,43 @@
             <section class="panel">
               <div class="panel-head">
                 <h2><i data-i="sliders"></i>Автопилот</h2>
-                <span class="tiny-status" id="pilot-badge">ГОТОВ</span>
+                <span class="tiny-status" id="pilot-badge">—</span>
               </div>
               <div class="settings">
                 <div class="field-label">Профиль стратегии</div>
                 <div class="modes" id="modes"></div>
-                <div class="speed-row">
-                  <span class="field-label">Скорость</span>
-                  <div class="seg" id="speeds"></div>
-                </div>
                 <button class="waypoint" id="waypoint">
                   <i data-i="pin"></i><span>Указать цель на карте</span>
                 </button>
                 <div id="operator-hint" aria-live="polite"></div>
               </div>
+              <details id="advanced-settings">
+                <summary>Настройки</summary>
+                <form id="live-form" class="connection-form">
+                  <label>Токен команды
+                    <input id="token" type="password" autocomplete="off" placeholder="X-Auth-Token" />
+                  </label>
+                  <label>Последний ход раунда
+                    <input id="live-limit" type="number" min="1" value="900" required />
+                  </label>
+                  <fieldset>
+                    <legend>Координаты выхода, если известны</legend>
+                    <div class="pair">
+                      <label>X<input id="exit-x" type="number" step="1" placeholder="—" /></label>
+                      <label>Y<input id="exit-y" type="number" step="1" placeholder="—" /></label>
+                    </div>
+                  </fieldset>
+                  <button class="btn" type="submit" id="live-save" hidden>Применить настройки</button>
+                </form>
+                <div class="diagnostic">
+                  <div id="live-info"></div>
+                  <div class="form-actions">
+                    <button class="btn" type="button" id="api-rounds">Расписание</button>
+                    <button class="btn" type="button" id="api-logs">Журнал жюри</button>
+                  </div>
+                  <div id="api-output" aria-live="polite"></div>
+                </div>
+              </details>
             </section>
             <section class="panel">
               <div class="panel-head">
@@ -123,145 +142,7 @@
                 ><span class="muted">Груз будет потерян</span>
               </div>
             </section>
-            <section class="panel local-only">
-              <div class="panel-head">
-                <h2><i data-i="shuffle"></i>Сценарий</h2>
-              </div>
-              <form id="seed-form" class="seed-form">
-                <label
-                  >Seed карты<input
-                    id="seed"
-                    type="number"
-                    min="0"
-                    max="2147483647"
-                    step="1"
-                    value="42"
-                    required /></label
-                ><label
-                  >Ходов<input id="sim-limit" type="number" min="1" max="2000" value="900" required /></label
-                ><label class="check"
-                  ><input id="sim-center" type="checkbox" checked />Выход известен автопилоту</label
-                ><button class="btn" type="submit"><i data-i="reset"></i>Новый раунд</button>
-              </form>
-            </section>
           </aside>
-        </div>
-      </section>
-      <section id="lab-page" class="page" hidden>
-        <div class="heading">
-          <div>
-            <div class="crumb"><span class="signal">▮▮▮</span> ТАКТИЧЕСКАЯ КОНСОЛЬ</div>
-            <h1>Испытания</h1>
-            <p>Сравнение двух стратегий на одинаковых картах и при одинаковом лимите ходов.</p>
-          </div>
-          <button class="btn" id="open-training"><i data-i="radar"></i>Открыть тренажёр</button>
-        </div>
-        <section class="panel">
-          <div class="panel-head">
-            <h2><i data-i="sliders"></i>Параметры серии</h2>
-          </div>
-          <form id="lab-form" class="form-grid">
-            <label
-              >Стратегия<select id="lab-mode">
-                <option value="balanced">Баланс</option>
-                <option value="cautious">Осторожная</option>
-                <option value="evacuate">Эвакуация</option>
-              </select></label
-            >
-            <label
-              >Начальный seed<input id="lab-seed" type="number" min="0" max="2147400000" value="42" required
-            /></label>
-            <label
-              >Количество карт<input id="lab-count" type="number" min="1" max="50" value="3" required
-            /></label>
-            <label
-              >Ходов на карту<input id="lab-turns" type="number" min="1" max="2000" value="120" required
-            /></label>
-            <label class="check"
-              ><input id="lab-center" type="checkbox" checked />Координаты выхода известны обоим ботам</label
-            >
-            <div class="form-actions">
-              <button class="btn primary" id="lab-go" type="submit">
-                <i data-i="play"></i>Начать сравнение</button
-              ><button class="btn" type="button" id="lab-stop" hidden>Остановить</button>
-            </div>
-          </form>
-        </section>
-        <section class="panel lab-results">
-          <div class="panel-head">
-            <h2><i data-i="chart"></i>Результаты</h2>
-            <span id="lab-progress" class="muted mono"></span>
-          </div>
-          <div class="result-body" id="lab-results" aria-live="polite">
-            Здесь появятся очки за каждый завершённый парный прогон.
-          </div>
-        </section>
-      </section>
-      <section id="live-page" class="page" hidden>
-        <div class="heading">
-          <div>
-            <div class="crumb"><span class="signal">▮▮▮</span> ТАКТИЧЕСКАЯ КОНСОЛЬ</div>
-            <h1>Подключение</h1>
-            <p>Автоматические ходы отряда через API жюри.</p>
-          </div>
-        </div>
-        <div class="connect-grid">
-          <section class="panel">
-            <div class="panel-head">
-              <h2><i data-i="plug"></i>Игровая сессия</h2>
-              <span class="tiny-status" id="live-phase">ОТКЛЮЧЕНО</span>
-            </div>
-            <form id="live-form" class="connection-form">
-              <label
-                >Сервер<select id="live-env">
-                  <option value="test">Тестовый · games-test.datsteam.dev</option>
-                  <option value="prod">Турнирный · games.datsteam.dev</option>
-                </select></label
-              >
-              <label
-                >Токен команды<input
-                  id="token"
-                  type="password"
-                  autocomplete="off"
-                  placeholder="X-Auth-Token"
-                  required
-              /></label>
-              <label
-                >Последний ход раунда<input id="live-limit" type="number" min="1" value="900" required
-              /></label>
-              <fieldset>
-                <legend>Координаты выхода, если известны</legend>
-                <div class="pair">
-                  <label>X<input id="exit-x" type="number" step="1" placeholder="—" /></label
-                  ><label>Y<input id="exit-y" type="number" step="1" placeholder="—" /></label>
-                </div>
-              </fieldset>
-              <p class="form-note">
-                Первый запрос арены вводит отряд в игру. После запуска автопилот отправляет ходы до остановки
-                сессии. Для игры команды достаточно токена, настроенного на сервере.
-              </p>
-              <div class="form-actions">
-                <button class="btn primary" type="submit" id="live-start">
-                  <i data-i="play"></i>Подключить автопилот</button
-                ><button class="btn" type="button" id="live-stop" hidden>
-                  <i data-i="stop"></i>Остановить</button
-                ><button class="btn" type="button" id="live-save" hidden>Применить настройки</button>
-              </div>
-            </form>
-          </section>
-          <section class="panel live-status">
-            <div class="panel-head">
-              <h2><i data-i="terminal"></i>Состояние API</h2>
-            </div>
-            <div class="result-body" id="live-info"></div>
-            <div class="diagnostic">
-              <div class="form-actions">
-                <button class="btn" id="api-rounds">Расписание</button
-                ><button class="btn" id="api-logs">Журнал жюри</button>
-              </div>
-              <div id="api-output" aria-live="polite"></div>
-            </div>
-          </section>
         </div>
       </section>
       <footer>
@@ -282,20 +163,18 @@
         </p>
         <h3>Как читать арену</h3>
         <p>
-          Переключатель «Вся карта» меняет вид наблюдателя на открытые отрядом клетки. Нажмите на мышь в
+          Карта показывает клетки, разведанные отрядом, и объекты в его поле зрения. Нажмите на мышь в
           панели отряда, чтобы увидеть её груз, здоровье и решение автопилота. Кнопка «Указать цель»
-          направляет разведчика на выбранную клетку. Когда остаётся до трёх мышей, в панели отряда появляется
-          ручной отзыв.
+          направляет разведчика на выбранную клетку. Когда остаётся до трёх мышей, доступен ручной отзыв.
         </p>
-        <h3>Как проверить стратегию</h3>
+        <h3>Как управлять отрядом</h3>
         <p>
-          В «Испытаниях» оба бота получают одинаковый seed, противника и лимит ходов. В симуляции штаб знает
-          координаты центра. Можно отключить эту подсказку для обоих участников серии. На сервере жюри
-          координаты выхода вводит оператор, если они известны.
+          Выберите игровой сервер и нажмите «Запустить автопилот». Первый запрос арены вводит отряд в раунд.
+          Профиль стратегии можно менять во время игры, а координаты выхода — в настройках автопилота.
         </p>
         <p>
           <a href="/GAME.md" target="_blank" rel="noopener">Полный разбор игры ↗</a> ·
-          <a href="/STRATEGY.md" target="_blank" rel="noopener">Стратегия и испытания ↗</a> ·
+          <a href="/STRATEGY.md" target="_blank" rel="noopener">Стратегия игры ↗</a> ·
           <a href="/README.md" target="_blank" rel="noopener">Модель и запуск ↗</a>
         </p>
       </div>

@@ -2,6 +2,7 @@
 import { evacuationGoal } from './evacuation.mjs';
 import { observeSpawn, createRingEstimator } from './rings.mjs';
 import { createTactics } from './tactics.mjs';
+import { BagObservations, rateLoot } from './economy.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
 const GOODS = ['coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps'];
@@ -30,6 +31,7 @@ class Atlas {
   failedProbes = new Map();
   scouts = new Set();
   estimatedScore = 0;
+  economy = new BagObservations();
   lastBank = 0;
   observedTurn = null;
   tail = null;
@@ -149,6 +151,7 @@ class Atlas {
       node.trap = event.type;
       (this.trapNodes ??= new Set()).add(node);
     }
+    this.economy.observe(a);
     this.observedTurn = t;
   }
 
@@ -282,23 +285,6 @@ function exitDistances(atlas, exitPoint) {
   return dist;
 }
 
-const reasons = {
-  coins:'Забрать монеты в конце хода', bags:'Проверить мешок', cheese:'Пополнить запас лечения',
-  boots:'Увеличить дальность хода', belts:'Расширить карман', armors:'Защититься от удара', caps:'Защититься от ловушки'
-};
-
-function lootUtility(type, amount, mouse, greedy) {
-  const coins = coinCount(mouse);
-  const room = 5 + 2*Number(gear(mouse, 'belt')) - coins;
-  if (type === 'coins') return room > 0 ? (greedy ? 15 : 15*Math.min(room,amount)) : 0;
-  if (greedy) return 0;
-  if (type === 'bags') return room > 0 ? 11 : 0;
-  if (type === 'cheese') return cheeseCount(mouse) === 0 ? (mouse.hp < 65 ? 26 : 7) : 0;
-  const slot = {boots:'boots', belts:'belt', armors:'armor', caps:'cap'}[type];
-  if (gear(mouse, slot)) return 0;
-  return {boots:24, belts:13, armors:6, caps:9}[type] || 0;
-}
-
 function attack(mouse, enemies, search, atlas, blocking, engage) {
   if (mouse.dashCooldown > 0 || coinCount(mouse) >= 3) return null;
   const d = HEADS.indexOf(mouse.facing);
@@ -381,7 +367,7 @@ function returnPolicy(c,m,start) {
 }
 
 function goalForMouse(c, m, start) {
-  const {atlas, search:s, mode, exit, field, claimed, midpoint, pois, squadSize, scouts,forced,homeAllowed,homeDistance} = c;
+  const {atlas, search:s, mode, exit, claimed, midpoint, pois, squadSize, scouts,forced,homeAllowed} = c;
   const greedy = mode === 'greedy';
   const coins = coinCount(m), speed = m.speed || 5;
   const focusNode = exit && atlas.points.get(key(exit));
@@ -413,18 +399,9 @@ function goalForMouse(c, m, start) {
       }
       continue;
     }
-    const onward = exit ? (field[id] >= 0 ? field[id] : manhattan(n.pos,exit)*1.5) : 0;
-    const detour = exit ? Math.max(0, length + onward - homeDistance)/speed : 0;
     if (n.goods && !claimed.has(id) && !forced && !c.blocked.has(key(n.pos))) {
-      const freshness = 1 / (1 + Math.max(0, atlas.observedTurn - n.goods.turn-1)*0.12);
-      const threatened = c.mode==='cautious' && !m.immunityTurns && !gear(m,'armor') && c.enemyApproach.has(key(n.pos));
-      for (const type of GOODS) {
-        if (!n.goods[type]) continue;
-        const gain = lootUtility(type,n.goods[type],m,greedy);
-        if (!gain) continue;
-        const cost = greedy ? 1+length : 1+turns*0.63 + length*0.04 + detour*(coins ? 0.8 : 0.35) + (threatened ? 6 : 0);
-        consider(id, gain*freshness/cost, 'collect', reasons[type]);
-      }
+      const pickup=rateLoot(c,m,n,length,mode);
+      if (pickup) consider(id,pickup.value,'collect',pickup.reason);
     }
     if (claimed.has(id)) continue;
     if (!greedy && !forced && !coins && squadSize > 3 && !atlas.spawnIds.has(id)) {

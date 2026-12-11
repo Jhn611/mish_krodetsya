@@ -1,4 +1,5 @@
 import { opening } from './evacuation.mjs';
+import { rateLoot } from './economy.mjs';
 
 const pointKey = ([x,y]) => `${x},${y}`;
 const distance = (a,b) => Math.abs(a[0]-b[0]) + Math.abs(a[1]-b[1]);
@@ -117,27 +118,15 @@ function approach(c,start,destination,role,reason) {
 
 function cargoGoal(c,mouse) {
   const {atlas,search,claimed,blocked,exit} = c;
-  let bestCoin, bestBag, coinScore = -1, bagScore = -1;
-  const freeSlots = (mouse.equipment?.belt ? 7 : 5) - coins(mouse);
-  if (freeSlots <= 0) return null;
+  let best=null;
   for (let j=0; j<search.length; j++) {
     const id = search.queue[j], n = atlas.nodes[id], goods = n.goods;
-    if (!(goods?.coins || goods?.bags) || claimed.has(id) || blocked.has(pointKey(n.pos)) ||
+    if (!goods || claimed.has(id) || blocked.has(pointKey(n.pos)) ||
         (exit && distance(n.pos,exit) === 0)) continue;
-    const age = atlas.observedTurn - goods.turn;
-    const cost = (1 + search.dist[id] / (mouse.speed || 5)) * (1 + Math.max(0,age-1) * 0.12);
-    if (goods.coins) {
-      const score = Math.min(freeSlots,goods.coins) / cost;
-      if (score > coinScore) {
-        coinScore = score;
-        bestCoin = {id,role:'collect',reason:'Забрать монеты и доставить их к выходу'};
-      }
-    } else if (1 / cost > bagScore) {
-      bagScore = 1 / cost;
-      bestBag = {id,role:'collect',reason:'Проверить мешок в поисках монет'};
-    }
+    const pickup=rateLoot(c,mouse,n,search.dist[id],'courier');
+    if (pickup && (!best || pickup.value>best.value)) best={id,role:'collect',reason:pickup.reason,value:pickup.value};
   }
-  return bestCoin || bestBag || null;
+  return best;
 }
 
 function explore(c,mouse,start,allies,split=false) {
@@ -190,7 +179,7 @@ function battleGoal(c,mouse,start,enemies) {
   return best;
 }
 
-function guardsFor(mice,orders,atlas) {
+function guardsFor(mice,orders,atlas,enemies) {
   const assignments = new Map();
   const carriers = mice.filter(m => coins(m) > 0);
   const available = new Set(mice.filter(m => {
@@ -202,6 +191,10 @@ function guardsFor(mice,orders,atlas) {
   // per carrier suffices to rank nearby candidates, even on a very large map.
   const known = new Map();
   if (atlas) for (const c of carriers) known.set(c.id,vicinity(atlas,c.position,20,true));
+  const urgency = new Map(carriers.map(c=>{
+    const danger=!c.immunityTurns && enemies.some(e=>point(e.position) && !e.dashCooldown && distance(c.position,e.position)<=8);
+    return [c.id,1+Math.min(3,coins(c))+Number(danger)+Number(c.hp<=50)];
+  }));
   // First send one guard per carrier, then a second if available. Leave the
   // other empty mice free to search for the next pile of coins.
   for (let pass = 0; pass < 2 && available.size; pass++) {
@@ -211,9 +204,13 @@ function guardsFor(mice,orders,atlas) {
       for (const m of available) for (const c of unguarded) {
         const id = atlas?.points.get(pointKey(m.position))?.i;
         const visibleRoute = known.get(c.id)?.get(id);
-        const cost = visibleRoute ?? 21 + distance(m.position,c.position);
+        const travel = visibleRoute ?? 21+distance(m.position,c.position);
+        const turns = urgency.get(c.id);
+        if (travel > (m.speed || 5)*turns) continue;
+        const cost = travel/turns;
         if (cost < best) { best = cost; guard = m; carrier = c; }
       }
+      if (!guard) break;
       assignments.set(guard.id,carrier);
       available.delete(guard);
       unguarded.delete(carrier);
@@ -232,7 +229,7 @@ export function createTactics(arena,options,mice=arena.mice || [],atlas) {
     orders.set(m.id,{mode,waypoint,instruction,escort:options.escort === true || mode === 'escort',manual:personal.manual === true,
       step:ownEntry(options.manualSteps,m.id)});
   }
-  const guards = guardsFor(mice,orders,atlas);
+  const guards = guardsFor(mice,orders,atlas,arena.enemy || []);
   // Stable identity keeps the formation together as the group crosses a room.
   const leader = options.formation === true && mice.slice().sort((a,b) => coins(b)-coins(a) || String(a.id).localeCompare(String(b.id)))[0];
   const gathering = mice.filter(m=>orders.get(m.id).instruction === 'gather').sort((a,b)=>String(a.id).localeCompare(String(b.id)));

@@ -36,13 +36,15 @@ function waypointGoal(c,mouse,start,destination) {
   const {atlas,search,blocked}=c;
   const marker=pointKey(destination), tile=atlas.points.get(marker);
   const wall=atlas.wallSet.has(marker);
-  const occupied=blocked.has(marker) || (c.exit && !c.homeAllowed && !distance(c.exit,destination));
-  if (tile && !occupied && search.has(tile.i)) {
+  const occupied=blocked.has(marker);
+  const unsafe=tile && c.forbidden?.has(tile.i);
+  const spawn=tile && atlas.spawnIds.has(tile.i) && !search.has(tile.i) && !atlas.histories.get(mouse.id)?.room;
+  if (tile && !occupied && !unsafe && search.has(tile.i)) {
     return {id:tile.i,role:'rally',reason:tile.i===start.i ? 'Мышь у отметки капитана' : 'Кратчайший разведанный маршрут к отметке'};
   }
   // A wall cannot be entered. A team marker occupied by another mouse still
   // gathers the squad on adjacent cells, in walking-distance order.
-  if (wall || occupied) {
+  if (wall || occupied || unsafe || spawn) {
     let neighbor=null;
     for (const [dx,dy] of steps) {
       const k=pointKey([destination[0]+dx,destination[1]+dy]);
@@ -50,10 +52,11 @@ function waypointGoal(c,mouse,start,destination) {
       if (!n || !search.has(n.i) || blocked.has(k) || (!c.homeAllowed && c.exit && !distance(n.pos,c.exit))) continue;
       if (!neighbor || search.dist[n.i]<search.dist[neighbor.i]) neighbor=n;
     }
-    if (neighbor) return {id:neighbor.i,role:'rally',reason:wall ? 'В точке стена · подойти к ближайшей доступной стороне' :
-      'Отметка занята · подойти к ближайшей свободной клетке'};
+    if (neighbor) return {id:neighbor.i,role:'rally',markerStatus:occupied ? 'waiting' : 'blocked',
+      reason:wall ? 'В точке стена · подойти к ближайшей доступной стороне' : spawn ? 'Метка внутри закрытого спавна' :
+      unsafe ? 'Метка временно опасна · подойти по безопасному маршруту' : 'Отметка занята · подойти к ближайшей свободной клетке'};
     if (occupied && tile && search.has(tile.i) && !wall) {
-      return approach(c,start,destination,'rally','Собраться у занятой отметки');
+      return {...approach(c,start,destination,'rally','Собраться у занятой отметки'),markerStatus:'waiting'};
     }
   }
   // For a missing connection only the known part has an exact distance. Try
@@ -82,7 +85,7 @@ function waypointGoal(c,mouse,start,destination) {
       }
     }
   }
-  return best || {id:start.i,role:'rally',reason:wall ? 'В точке стена · доступной стороны пока не видно' :
+  return best || {id:start.i,role:'rally',markerStatus:'blocked',reason:wall ? 'В точке стена · доступной стороны пока не видно' :
     'Подход к отметке закрыт · перепроверить после нового наблюдения'};
 }
 
@@ -184,7 +187,8 @@ function guardsFor(mice,orders,atlas,enemies) {
   const carriers = mice.filter(m => coins(m) > 0);
   const available = new Set(mice.filter(m => {
     const o = orders.get(m.id);
-    return !coins(m) && o.escort && !o.waypoint && !o.manual && !o.step && o.mode !== 'evacuate' && ['auto','coins'].includes(o.instruction);
+    return !coins(m) && o.escort && !o.waypoint && !o.manual && !o.step &&
+      (o.instruction==='coins' || (o.instruction==='auto' && o.mode!=='evacuate'));
   }));
   if (!available.size || !carriers.length) return assignments;
   // Prefer an escort in a known connecting corridor. A bounded reverse search
@@ -221,12 +225,27 @@ function guardsFor(mice,orders,atlas,enemies) {
 
 export function createTactics(arena,options,mice=arena.mice || [],atlas) {
   const orders = new Map();
+  // The arena acknowledges arrival. A planned endpoint, a rejected move or an
+  // adjacent waiting square cannot complete a captain's order.
+  const progress=atlas ? (atlas.markerProgress ??= new Map()) : new Map();
+  const active=new Set(mice.map(m=>m.id));
+  for (const id of progress.keys()) if (!active.has(id)) progress.delete(id);
   for (const m of mice) {
     const personal = ownEntry(options.mouseOrders,m.id) || {};
     const mode = modes.has(personal.mode) ? personal.mode : modes.has(options.mode) ? options.mode : 'balanced';
-    const waypoint = point(personal.waypoint) ? personal.waypoint : point(options.waypoint) ? options.waypoint : null;
+    const marks=progress.get(m.id) || {};
+    for (const [scope,p] of [['team',options.waypoint],['mouse',personal.waypoint]]) {
+      if (!point(p)) delete marks[scope];
+      else if (!marks[scope] || distance(marks[scope].position,p)!==0) marks[scope]={scope,position:[...p]};
+    }
+    const marker=marks.mouse || marks.team;
+    if (marker) {
+      progress.set(m.id,marks);
+      if (marker.reachedTurn===undefined && !distance(marker.position,m.position)) marker.reachedTurn=arena.turnNo;
+    } else progress.delete(m.id);
+    const waypoint=marker && marker.reachedTurn===undefined ? marker.position : null;
     const instruction = instructions.has(personal.command) ? personal.command : instructions.has(options.command) ? options.command : 'auto';
-    orders.set(m.id,{mode,waypoint,instruction,escort:options.escort === true || mode === 'escort',manual:personal.manual === true,
+    orders.set(m.id,{mode,waypoint,marker,instruction,escort:options.escort === true || mode === 'escort',manual:personal.manual === true,
       step:ownEntry(options.manualSteps,m.id)});
   }
   const guards = guardsFor(mice,orders,atlas,arena.enemy || []);
@@ -267,8 +286,8 @@ export function createTactics(arena,options,mice=arena.mice || [],atlas) {
     },
     attackEnemies(mouse,enemies) {
       const o = orders.get(mouse.id);
-      if (o.waypoint || o.mode === 'evacuate' || ['escape','split','explore','gather'].includes(o.instruction) ||
-          ((o.escort || o.instruction==='coins') && coins(mouse))) return [];
+      if (o.waypoint || (o.mode === 'evacuate' && o.instruction==='auto') || ['escape','split','explore','gather'].includes(o.instruction) ||
+          ((o.escort && o.instruction==='auto' || o.instruction==='coins') && coins(mouse))) return [];
       const carrier = guards.get(mouse.id);
       if (carrier) return enemies.filter(e => point(e.position) &&
         Math.min(distance(e.position,carrier.position),distance(e.position,endpoint(carrier))) <= 5);

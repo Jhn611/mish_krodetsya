@@ -395,14 +395,16 @@ function returnPolicy(c,m,start) {
   const coins = coinCount(m), cap = gear(m,'belt') ? 7 : 5, speed = m.speed || 5;
   const dist = field[start.i];
   const homeDistance = !exit ? Infinity : dist >= 0 ? dist : manhattan(start.pos,exit)*1.5;
+  if (c.waypoint) return {homeAllowed:!!exit && !manhattan(c.waypoint,exit),forced:false,homeDistance};
   const turnsHome = Math.ceil(homeDistance/speed);
   const finalRun = !!exit && stepsLeft <= turnsHome + Math.min(5,squadSize-1) + 1;
   const hurt = (m.hp ?? 100) <= 50;
-  const escape = mode === 'evacuate' || instruction === 'escape';
-  const fetch = c.escort || instruction === 'coins';
-  const homeAllowed = escape || !fetch || coins > 0;
-  const forced = escape || (homeAllowed && finalRun) || coins >= cap || (fetch && coins > 0) ||
-    (mode === 'cautious' && coins >= 2) || (hurt && coins >= 1 && !cheeseCount(m));
+  const auto = instruction === 'auto';
+  const escape = (auto && mode === 'evacuate') || instruction === 'escape';
+  const fetch = (auto && c.escort) || instruction === 'coins';
+  const homeAllowed = escape || (fetch ? coins>0 : auto);
+  const forced = escape || (fetch && coins>0) || (auto && ((homeAllowed && finalRun) || coins>=cap ||
+    (mode === 'cautious' && coins>=2) || (hurt && coins>=1 && !cheeseCount(m))));
   return {homeAllowed,forced,homeDistance};
 }
 
@@ -538,13 +540,14 @@ export function createPlanner(checkpoint) {
         const {mode,waypoint,instruction,homeAllowed,forced} = context;
         blocked.delete(origin);
         let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку', shortcut = false;
+        let markerStatus='paused';
         let probe = null;
         const enemyNear = enemies.some(e => valid(e.position) && manhattan(m.position,e.position) <= 7 && !(e.dashCooldown > 0));
         const guard = !room && mode !== 'greedy' && shieldFacing(m,enemies);
         const manual = tactics.manual(m,atlas,blocked);
         if (manual) { ({cmd,path,target,role,reason} = manual); }
         else if (recall) { role = 'recall'; reason = 'Задержка остатка отряда обходится дороже отзыва'; }
-        else if (mode !== 'greedy' && cheeseCount(m) > 0 && ((m.hp <= 50) || (m.hp <= 75 && (enemyNear || balls.has(origin)))) &&
+        else if (mode !== 'greedy' && cheeseCount(m) > 0 && ((m.hp <= 50) || (m.hp <= 75 && ((waypoint ? enemyApproach.has(origin) : enemyNear) || balls.has(origin)))) &&
             !(exit && stepsLeft <= 1 && manhattan(m.position,exit) <= (m.speed || 5))) {
           cmd.heal = 1;
           role = 'heal'; reason = 'Восстановить до 50 HP одним сыром';
@@ -555,6 +558,7 @@ export function createPlanner(checkpoint) {
           const forbidden = new Set((mode !== 'greedy' && !gear(m,'cap')) ? hazards : []);
           const collision = atlas.collisions.get(m.id);
           if (collision?.until >= arena.turnNo) forbidden.add(atlas.points.get(collision.at)?.i);
+          context.forbidden=forbidden;
           search.run(m.position,forbidden,atlas.spawns.has(origin),room);
           const relaxTraps = () => {
             if (!forbidden.size || mode === 'cautious') return false;
@@ -570,7 +574,7 @@ export function createPlanner(checkpoint) {
           const destination = exit || (scouts.has(m.id) && midpoint);
           const endId = destination && atlas.points.get(key(destination))?.i;
           let relaxed = false, safeShortcut = null;
-          if (typeof endId === 'number' && !search.has(endId) && !gear(m,'cap') &&
+          if (!waypoint && typeof endId === 'number' && !search.has(endId) && !gear(m,'cap') &&
               (scouts.has(m.id) || field[start.i] >= 0 && (coinCount(m) >= 3 || mode === 'evacuate' ||
                 stepsLeft <= 12 || atlas.histories.get(m.id).stationary >= 2))) {
             if (forced && exit && field[start.i] > (m.speed || 5)*20 && !waypoint) {
@@ -586,12 +590,15 @@ export function createPlanner(checkpoint) {
           if (strike) {
             cmd = strike.cmd; path = strike.path; target = strike.target; role = 'attack'; reason = strike.reason;
           } else {
-            let goal = spawnDeparture(context,m,start,room) ||
+            // A known safe route to a captain's marker already includes the
+            // way out of the spawn room. Avoid picking a different doorway.
+            const needsDoor=!waypoint || !search.has(atlas.points.get(key(waypoint))?.i);
+            let goal = (needsDoor && spawnDeparture(context,m,start,room)) ||
               (occupiedRooms.has(departedRoom) && clearSpawnDoor(context,m,start,departedRoom)) ||
               safeShortcut || goalForMouse(context,m,start);
             // The only remaining frontier can itself sit behind a known trap, before the
             // exit is first observed. Standing and turning cannot reveal a different corridor.
-            if (!goal && !relaxed && relaxTraps()) goal = goalForMouse(context,m,start);
+            if (!goal && !waypoint && !relaxed && relaxTraps()) goal = goalForMouse(context,m,start);
             if (goal) {
               target = goal.probe || atlas.nodes[goal.id].pos;
               probe = goal.probe;
@@ -617,9 +624,17 @@ export function createPlanner(checkpoint) {
               else if (goal.facing) cmd.facing = goal.facing;
               shortcut = goal.shortcut;
               role = goal.role; reason = goal.reason;
+              if (waypoint) {
+                markerStatus=goal.markerStatus || 'approaching';
+                if (markerStatus==='waiting' && path.length) markerStatus='approaching';
+                if (role==='depart') reason+=' на пути к отметке';
+                if (markerStatus==='approaching' && !path.length && !cmd.facing) {
+                  markerStatus='waiting'; reason='Путь к отметке временно занят · повторить на следующем ходу';
+                }
+              }
               if (role === 'collect' || role === 'explore' || role === 'split') { claimed.add(goal.id); pois.push(target); }
             }
-            if (!path.length && (!target || manhattan(target,m.position) > 0) && (start.unknown || !goal)) {
+            if (!waypoint && !path.length && (!target || manhattan(target,m.position) > 0) && (start.unknown || !goal)) {
               // Turn toward unobserved cells. This also unlocks rearward corridors at the spawn.
               let d = DELTAS.findIndex((_,i) => start.near[i] < 0 && !atlas.wallSet.has(key(adjacent(m.position,i))) && HEADS[i] !== m.facing);
               if (d < 0) d = (HEADS.indexOf(m.facing)+1)%4;
@@ -634,7 +649,14 @@ export function createPlanner(checkpoint) {
         tactics.remember(m,path);
         command.mice.push(cmd);
         atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m),shortcut,probe});
-        decisions.push({id:m.id,role,reason,target,path});
+        const decision={id:m.id,role,reason,target,path};
+        if (order.marker) {
+          const {scope,position,reachedTurn}=order.marker;
+          decision.waypoint={scope,position,status:reachedTurn===undefined ? markerStatus : 'reached'};
+          if (reachedTurn===arena.turnNo) decision.reason='Отметка достигнута. '+reason;
+          else if (waypoint && markerStatus==='paused') decision.reason=reason+' · отметка сохранена';
+        }
+        decisions.push(decision);
       }
       for (const id of atlas.previous.keys()) if (!atlas.histories.has(id)) atlas.previous.delete(id);
       const known = {cells:atlas.cells,walls:atlas.walls,exit:exit ? [...exit] : null};

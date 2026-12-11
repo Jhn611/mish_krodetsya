@@ -20,14 +20,13 @@ test('partial wire observation retains terrain, then forgets it when the round c
   assert.deepEqual(empty,{command:{roundId:'next',turnNo:1,mice:[]},decisions:[],known:{cells:[],walls:[],exit:null}});
 });
 
-test('a waypoint assigns one scout while a known exit directs the carrier home', () => {
+test('an explicitly marked team destination takes precedence over automatic delivery for every mouse', () => {
   const p = createPlanner(), scout = mouse('scout',corridor[1]), carrier = mouse('carrier',corridor[9],{pocket:{coins:5}});
   const arena = seen(7,[scout,carrier]);
   const r=p.plan(arena,{waypoint:corridor[3],exit:corridor[13]});
-  assert.deepEqual(r.decisions.filter(d=>d.role==='rally').map(d=>d.id),['scout']);
+  assert.deepEqual(r.decisions.filter(d=>d.role==='rally').map(d=>d.id).sort(),['carrier','scout']);
   assert.deepEqual(r.decisions.find(d=>d.id==='scout').target,corridor[3]);
-  assert.equal(r.decisions.find(d=>d.id==='carrier').role,'evacuate');
-  assert.deepEqual(r.command.mice.find(d=>d.id==='carrier').path,corridor.slice(10,14));
+  assert.deepEqual(r.command.mice.find(d=>d.id==='carrier').path,corridor.slice(4,9).reverse());
   assert.deepEqual(r.known.exit,corridor[13]);
   assert.deepEqual(p.plan(arena,{waypoint:corridor[3]}).known.exit,null);
 });

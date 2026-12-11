@@ -72,6 +72,47 @@ test('a known marker can lie outside the normal autonomous search window', () =>
   assert.deepEqual(command(r,'scout').path,corridor.slice(1,6));
 });
 
+test('round 18515 turn 130: the 15-cell observed corridor wins over the evacuation profile and escort', () => {
+  const scout=mouse('0d7c0661-4f75-4a4f-972f-88890d084ced',104,225), marker=[104,240];
+  const line=Array.from({length:16},(_,j)=>[104,225+j]);
+  const p=createPlanner(), options={mode:'evacuate',escort:true,mouseOrders:{[scout.id]:{waypoint:marker}}};
+  const observe=(turn,at)=>({roundId:'18515-c97240',turnNo:turn,mice:[{...scout,position:at}],cells:line});
+  for (const [turn,i] of [[130,0],[131,5],[132,10]]) {
+    const r=p.plan(observe(turn,line[i]),options);
+    assert.equal(decision(r,scout.id).role,'rally');
+    assert.deepEqual(command(r,scout.id).path,line.slice(i+1,i+6));
+    assert.deepEqual(decision(r,scout.id).waypoint,{scope:'mouse',position:marker,status:'approaching'});
+  }
+  const arrived=p.plan(observe(133,marker),options);
+  assert.equal(decision(arrived,scout.id).waypoint.status,'reached');
+  assert.match(decision(arrived,scout.id).reason,/Отметка достигнута/);
+  const departed=p.plan(observe(134,line[7]),options);
+  assert.notEqual(decision(departed,scout.id).role,'rally');
+  const rerouted=p.plan(observe(135,line[7]),{...options,mouseOrders:{[scout.id]:{waypoint:line[0]}}});
+  assert.equal(decision(rerouted,scout.id).waypoint.status,'approaching');
+});
+
+test('a reserved team marker waits for the square to be vacated; arrival and manual hold are separate states', () => {
+  const scout=mouse('scout',3,0), guard=mouse('guard',4,0), options={mode:'evacuate',waypoint:[4,0],mouseOrders:{guard:{manual:true}}};
+  const p=createPlanner();
+  const first=p.plan(arena([scout,guard]),options);
+  assert.equal(decision(first,'scout').waypoint.status,'waiting');
+  assert.deepEqual(command(first,'scout'),{id:'scout'});
+  assert.equal(decision(first,'guard').waypoint.status,'reached');
+  const next=p.plan(arena([scout,{...guard,position:[5,0]}],{turnNo:4}),options);
+  assert.deepEqual(command(next,'scout').path,[[4,0]]);
+  const held=p.plan(arena([scout],{turnNo:5}),{...options,mouseOrders:{scout:{manual:true}}});
+  assert.equal(decision(held,'scout').waypoint.status,'paused');
+});
+
+test('explicit coin, combat and gather orders remain meaningful with a background evacuation profile',()=>{
+  const base=mouse('m',4,1), obs=arena([base],{coins:[[5,1,1]],exits:[[0,1]]});
+  assert.deepEqual(command(createPlanner().plan(obs,{mode:'evacuate',command:'coins'}),'m').path,[[5,1]]);
+  const foe=mouse('enemy',5,1,{hp:15,seenBy:['m']});
+  assert.equal(command(createPlanner().plan({...obs,enemy:[foe]},{mode:'evacuate',command:'fight'}),'m').target,'enemy');
+  assert.equal(decision(createPlanner().plan(obs,{mode:'evacuate',command:'gather'}),'m').role,'gather');
+});
+
 test('manual step reserves a destination before the team, then holds until automatic control resumes', () => {
   const p=createPlanner(), a=mouse('a',1,1), b=mouse('b',4,1);
   const opts={waypoint:[2,1],mouseOrders:{a:{manual:true}}};

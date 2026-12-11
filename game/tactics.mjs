@@ -91,10 +91,14 @@ function explore(c,mouse,start,allies,split=false) {
   let best, bestScore=-Infinity;
   for (let j=0;j<search.length;j++) {
     const id=search.queue[j], n=atlas.nodes[id];
-    if (claimed.has(id) || blocked.has(pointKey(n.pos)) || atlas.spawnIds.has(id) || (exit && !distance(n.pos,exit))) continue;
+    if (claimed.has(id) || blocked.has(pointKey(n.pos)) || (exit && !distance(n.pos,exit))) continue;
     const frontier=opening(atlas,n,n.pos);
+    // At a new spawn every visible floor tile may still be inside the room.
+    // Turn toward an unseen opening there until a route outside is visible.
+    const spawn=atlas.spawnIds.has(id);
+    if (spawn && (!atlas.spawnIds.has(start.i) || !frontier)) continue;
     if (!frontier && (n.stops || id === start.i)) continue;
-    let score = (frontier ? 45 : 0) - search.dist[id]/(mouse.speed || 5) - Math.min(n.stops,6)*2;
+    let score = (frontier ? 45 : 0) - (spawn ? 100 : 0) - search.dist[id]/(mouse.speed || 5) - Math.min(n.stops,6)*2;
     if (split && allies.length) {
       const separation=Math.min(...allies.map(p=>distance(p,n.pos)));
       score += Math.min(25,separation)*0.9;
@@ -236,7 +240,7 @@ export function createTactics(arena,options,mice=arena.mice || [],atlas) {
       if (o.instruction === 'fight') return battleGoal(c,mouse,start,arena.enemy || []) || explore(c,mouse,start,[]);
       if (o.instruction === 'coins') return cargoGoal(c,mouse) || explore(c,mouse,start,[]);
       if (leader && mouse !== leader && !coins(mouse)) return approach(c,start,endpoint(leader),'formation',`Держаться рядом с мышью ${leader.id}`);
-      return o.escort && !coins(mouse) ? cargoGoal(c,mouse) : null;
+      return o.escort && !coins(mouse) ? cargoGoal(c,mouse) || explore(c,mouse,start,[]) : null;
     }
   };
 }

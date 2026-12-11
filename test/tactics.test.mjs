@@ -67,6 +67,9 @@ test('escort collectors choose visible coins before gear and bags, checked separ
   assert.deepEqual(end(first,m),[6,1]);
   const bag=p.plan(arena([m],{...loot,turnNo:4,coins:[]}),{escort:true,exit:[12,1]});
   assert.deepEqual(end(bag,m),[2,2]);
+  const search=createPlanner().plan(arena([m],{turnNo:5,boots:[[3,1]],walls:walls.filter(([x,y])=>x!==6 || y!==-2)}),{escort:true,exit:[12,1]});
+  assert.equal(decision(search,m.id).role,'explore');
+  assert.deepEqual(decision(search,m.id).target,[6,-1]);
 });
 
 test('guards cover the approaching carrier, leave the exit clear and resume collection after delivery', () => {
@@ -153,6 +156,14 @@ test('explore checks the open frontier while coins picks up a pile there and ret
   assert.deepEqual(end(deliver,loaded),exit);
   const leave=p.plan(arena([a],{turnNo:5,coins:[[4,1,2]]}),{command:'escape',exit});
   assert.deepEqual(end(leave,a),exit);
+});
+
+test('coin search turns at spawn when no corridor outside is visible yet', () => {
+  const m=mouse('m',700,-30,{facing:'up'});
+  const obs=arena([m],{cells:[m.position],spawns:[m.position],walls:[[700,-31],[699,-30],[701,-30]]});
+  for (const options of [{command:'coins'},{escort:true}]) {
+    assert.deepEqual(command(createPlanner().plan(obs,options),m.id),{id:'m',facing:'down'});
+  }
 });
 
 test('fight takes a favourable non-lethal shot or turns to prepare the next personal dash', () => {

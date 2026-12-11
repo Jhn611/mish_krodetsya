@@ -449,6 +449,8 @@ function renderLive() {
   $('live-phase').textContent = (phaseNames[live.phase] || 'Отключено').toUpperCase();
   $('live-phase').classList.toggle('on', Boolean(live.running));
   $('token').disabled = Boolean(live.running);
+  $('token').required = !live.hasDefaultToken;
+  $('token').placeholder = live.hasDefaultToken ? 'Уже настроен. Введите для замены' : 'X-Auth-Token';
   $('live-env').disabled = Boolean(live.running);
   $('live-start').hidden = Boolean(live.running);
   $('live-stop').hidden = !live.running;
@@ -627,7 +629,7 @@ $('live-save').onclick = () =>
 for (const resource of ['rounds', 'logs'])
   $('api-' + resource).onclick = async () => {
     if (diagnosticResource) return;
-    if (!live.running && !$('token').value) {
+    if (!live.running && !live.hasDefaultToken && !$('token').value.trim()) {
       feedback('Введите токен команды.');
       $('token').focus();
       return;

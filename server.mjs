@@ -5,6 +5,7 @@ import { createPlanner } from './game/strategy.mjs';
 import { LiveSession } from './server/live.mjs';
 import { createJournal } from './server/journal.mjs';
 import { createSimulationJournalReceiver } from './server/simulation-journal.mjs';
+import { defaultTeamToken, resolveTeamToken } from './server/team-token.mjs';
 
 const live = new LiveSession({ createPlanner, journalFactory: createJournal });
 const simulationLogs = createSimulationJournalReceiver(createJournal);
@@ -17,6 +18,10 @@ const types = {
   '.svg': 'image/svg+xml',
   '.md': 'text/plain',
 };
+
+function controlState() {
+  return { ...live.snapshot(), hasDefaultToken: Boolean(defaultTeamToken) };
+}
 
 function reply(res, status, body, type = 'application/json') {
   res.writeHead(status, {
@@ -59,7 +64,7 @@ const server = http.createServer(async (req, res) => {
   try {
     const route = new URL(req.url, 'http://localhost').pathname;
     if (route.startsWith('/control/')) {
-      if (req.method === 'GET' && route === '/control/state') return reply(res, 200, live.snapshot());
+      if (req.method === 'GET' && route === '/control/state') return reply(res, 200, controlState());
       if (
         req.method !== 'POST' ||
         (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)
@@ -75,19 +80,18 @@ const server = http.createServer(async (req, res) => {
         return reply(
           res,
           200,
-          await live.readInfo({ resource: body.resource, environment: body.environment, token: body.token }),
+          await live.readInfo({
+            resource: body.resource,
+            environment: body.environment,
+            token: resolveTeamToken(body.token),
+          }),
         );
       }
       if (route === '/control/start') {
         if (live.snapshot().running) return reply(res, 409, { error: 'Сессия уже активна.' });
-        if (
-          !['test', 'prod'].includes(body.environment) ||
-          typeof body.token !== 'string' ||
-          !body.token.trim()
-        )
-          throw new Error('Выберите сервер и укажите токен.');
+        if (!['test', 'prod'].includes(body.environment)) throw new Error('Выберите игровой сервер.');
         live.start({
-          token: body.token.trim(),
+          token: resolveTeamToken(body.token),
           environment: body.environment,
           options: optionsOf(body.options),
         });
@@ -95,7 +99,7 @@ const server = http.createServer(async (req, res) => {
       else if (route === '/control/recall') live.requestRecall();
       else if (route === '/control/options') live.updateOptions(optionsOf(body));
       else return reply(res, 404, { error: 'Маршрут не найден.' });
-      return reply(res, 200, live.snapshot());
+      return reply(res, 200, controlState());
     }
     if (req.method !== 'GET' && req.method !== 'HEAD') return reply(res, 405, {});
     const file =

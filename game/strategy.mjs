@@ -1,5 +1,6 @@
 // The planner only sees the team's API observation. Coordinates are never assumed to start at zero.
 import { evacuationGoal, spawnCenter } from './evacuation.mjs';
+import { createTactics } from './tactics.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
 const GOODS = ['coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps'];
@@ -296,8 +297,8 @@ function lootUtility(type, amount, mouse, greedy) {
   return {boots:24, belts:13, armors:6, caps:9}[type] || 0;
 }
 
-function attack(mouse, enemies, search, atlas, blocking, cautious) {
-  if (mouse.dashCooldown > 0 || coinCount(mouse) >= 3 || cautious) return null;
+function attack(mouse, enemies, search, atlas, blocking, engage) {
+  if (mouse.dashCooldown > 0 || coinCount(mouse) >= 3) return null;
   const d = HEADS.indexOf(mouse.facing);
   if (d < 0) return null;
   let best = null;
@@ -305,17 +306,21 @@ function attack(mouse, enemies, search, atlas, blocking, cautious) {
     if (!e.seenBy?.includes(mouse.id) || e.immunityTurns > 0 || gear(e, 'armor')) continue;
     const enemyDir = HEADS.indexOf(e.facing);
     const damage = enemyDir === d ? 50 : enemyDir === (d+2)%4 ? 20 : 30;
-    if (!(e.hp > 0 && e.hp <= damage)) continue;
+    const lethal = e.hp > 0 && e.hp <= damage;
+    const favorable = engage && !coinCount(mouse) && damage >= 30 && mouse.hp >= 65 &&
+      e.hp > 0 && (e.hp <= mouse.hp || damage === 50);
+    if (!lethal && !favorable) continue;
     const landing = adjacent(e.position,(d+2)%4);
     const id = atlas.points.get(key(landing))?.i;
     if (blocking.has(key(landing)) || !search.has(id)) continue;
     const n = search.dist[id], base = 8 + 2*Number(gear(mouse,'boots'));
     const boost = n > base;
     if (n > base+3 || (boost && (cheeseCount(mouse) === 0 || mouse.hp < 65))) continue;
-    const value = (coinCount(e)+1)/(n+2);
+    const value = (lethal ? 100 : 0) + (coinCount(e)+damage/50)/(n+2);
     if (!best || value > best.value) {
       const path = search.path(id, base+3);
-      best = {value, path, target:e.position, cmd:{id:mouse.id,target:e.id,path:[...path,e.position],...(boost ? {boost:true} : {})}};
+      best = {value, path, target:e.position, reason:lethal ? 'Добить видимую мышь одним рывком' :
+        'Ударить сбоку или сзади по боевому приказу',cmd:{id:mouse.id,target:e.id,path:[...path,e.position],...(boost ? {boost:true} : {})}};
     }
   }
   return best;
@@ -336,24 +341,35 @@ function shieldFacing(mouse, enemies) {
   return null;
 }
 
-function goalForMouse(c, m, start) {
-  const {atlas, search:s, mode, exit, field, claimed, midpoint, stepsLeft, pois, waypoint, squadSize, scouts} = c;
-  const greedy = mode === 'greedy', cautious = mode === 'cautious';
+function returnPolicy(c,m,start) {
+  const {exit,field,mode,stepsLeft,squadSize,instruction}=c;
   const coins = coinCount(m), cap = gear(m,'belt') ? 7 : 5, speed = m.speed || 5;
   const dist = field[start.i];
   const homeDistance = !exit ? Infinity : dist >= 0 ? dist : manhattan(start.pos,exit)*1.5;
   const turnsHome = Math.ceil(homeDistance/speed);
   const finalRun = !!exit && stepsLeft <= turnsHome + Math.min(5,squadSize-1) + 1;
   const hurt = (m.hp ?? 100) <= 50;
-  const full = coins >= cap;
-  const forced = mode === 'evacuate' || finalRun || full || (cautious && coins >= 2) || (hurt && coins >= 1 && !cheeseCount(m));
-  const rally = c.rallyId === m.id && waypoint && !finalRun;
-  const preferred = rally ? waypoint : exit || midpoint;
-  const focusNode = preferred && atlas.points.get(key(preferred));
+  const escape = mode === 'evacuate' || instruction === 'escape';
+  const fetch = c.escort || instruction === 'coins';
+  const homeAllowed = escape || !fetch || coins > 0;
+  const forced = escape || (homeAllowed && finalRun) || coins >= cap || (fetch && coins > 0) ||
+    (mode === 'cautious' && coins >= 2) || (hurt && coins >= 1 && !cheeseCount(m));
+  return {homeAllowed,forced,homeDistance};
+}
+
+function goalForMouse(c, m, start) {
+  const {atlas, search:s, mode, exit, field, claimed, midpoint, pois, squadSize, scouts,forced,homeAllowed,homeDistance} = c;
+  const greedy = mode === 'greedy';
+  const coins = coinCount(m), speed = m.speed || 5;
+  const focusNode = exit && atlas.points.get(key(exit));
   const reachable = focusNode && s.has(focusNode.i);
-  const probeCenter = !exit && !rally && scouts.has(m.id);
-  if (rally && reachable) return {id:focusNode.i, role:'rally', reason:'Двигаться к отметке капитана'};
-  if (!rally && (forced || probeCenter)) {
+  if (forced) {
+    const route = evacuationGoal(c,m,start);
+    if (route) return route;
+  }
+  const ordered = c.tactics.goal(c,m,start);
+  if (ordered) return ordered;
+  if (!exit && scouts.has(m.id) && !greedy) {
     const route = evacuationGoal(c,m,start);
     if (route) return route;
   }
@@ -367,7 +383,7 @@ function goalForMouse(c, m, start) {
     if (length === 0) continue;
     // An exit is shared across turns, but never use it as a scout destination.
     if (exit && n.pos[0] === exit[0] && n.pos[1] === exit[1]) {
-      if (!rally) {
+      if (homeAllowed) {
         const deliver = greedy ? (coins ? 0.15 : 0.1) :
           ((coins ? 3+coins*5.4 : 0.8) + (squadSize <= 3 ? 5 : 0)) / (1 + 0.42*turns);
         consider(id, deliver, 'evacuate', 'Сдать накопленные монеты и открыть следующий поход');
@@ -376,7 +392,7 @@ function goalForMouse(c, m, start) {
     }
     const onward = exit ? (field[id] >= 0 ? field[id] : manhattan(n.pos,exit)*1.5) : 0;
     const detour = exit ? Math.max(0, length + onward - homeDistance)/speed : 0;
-    if (n.goods && !claimed.has(id) && !rally && !forced && !(greedy && coins>=cap)) {
+    if (n.goods && !claimed.has(id) && !forced && !c.blocked.has(key(n.pos))) {
       const freshness = 1 / (1 + Math.max(0, atlas.observedTurn - n.goods.turn-1)*0.12);
       for (const type of GOODS) {
         if (!n.goods[type]) continue;
@@ -386,15 +402,8 @@ function goalForMouse(c, m, start) {
         consider(id, gain*freshness/cost, 'collect', reasons[type]);
       }
     }
-    // With an unmapped exit or waypoint, target the frontier that leads toward it.
-    if (rally && !reachable && n.unknown > 0) {
-      const proximity = rally || field[id] < 0 ? manhattan(n.pos,preferred) : field[id];
-      const initial = !rally && field[start.i] >= 0 ? field[start.i] : manhattan(start.pos,preferred);
-      const score = 160 + (initial-proximity)*1.1 - length*0.32 - Math.min(10,n.stops)*1.7;
-      consider(id,score,rally ? 'rally':'explore',rally ? 'Разведать подход к отметке капитана':'Найти проход к выходу');
-    }
     if (claimed.has(id)) continue;
-    if (!greedy && !forced && !rally && !coins && squadSize > 3 && !atlas.spawnIds.has(id)) {
+    if (!greedy && !forced && !coins && squadSize > 3 && !atlas.spawnIds.has(id)) {
       const age = atlas.observedTurn-n.lastSeen;
       if (age >= 12) {
         const rescout = Math.min(age/20,3.5)/(1+turns*0.55);
@@ -430,7 +439,7 @@ export function createPlanner() {
       }
       atlas.observe(arena);
       const mice = (arena.mice || []).filter(m => valid(m.position));
-      const mode = options.mode || 'balanced', enemies = arena.enemy || [];
+      const enemies = arena.enemy || [];
       const exit = valid(options.exit) ? options.exit : atlas.exit;
       atlas.spawnIds = new Set([...atlas.spawns].map(k => atlas.points.get(k)?.i).filter(i => i !== undefined));
       const field = exitDistances(atlas, exit), midpoint = atlas.midpoint();
@@ -440,14 +449,11 @@ export function createPlanner() {
       for (const node of atlas.trapNodes || []) if (node.activeFrom <= arena.turnNo) hazards.add(node.i);
       const blocked = new Set([...enemies, ...mice].filter(m=>valid(m.position)).map(m=>key(m.position)));
       const claimed = new Set(), pois = [];
-      const waypoint = valid(options.waypoint) ? options.waypoint : null;
-      const prioritized = mice.slice().sort((a,b) => coinCount(b)-coinCount(a) || (a.hp ?? 100)-(b.hp ?? 100));
-      const rallyId = waypoint && mice.slice().sort((a,b) =>
-        (manhattan(a.position,waypoint)+coinCount(a)*3) - (manhattan(b.position,waypoint)+coinCount(b)*3))[0]?.id;
+      const tactics = createTactics(arena,options,mice,atlas);
       const scouts = atlas.scouts;
       const [minX,minY,maxX,maxY] = atlas.bounds;
-      if (!exit && mode !== 'greedy' && Math.min(maxX-minX,maxY-minY) >= 12) {
-        const nearest = mice.slice().sort((a,b) => manhattan(a.position,midpoint)-manhattan(b.position,midpoint));
+      if (!exit && Math.min(maxX-minX,maxY-minY) >= 12) {
+        const nearest = mice.filter(m=>tactics.forMouse(m).mode !== 'greedy').sort((a,b) => manhattan(a.position,midpoint)-manhattan(b.position,midpoint));
         if (arena.turnNo%20 === 1) scouts.clear();
         for (const id of scouts) if (!atlas.histories.has(id)) scouts.delete(id);
         for (const m of nearest) {
@@ -457,19 +463,24 @@ export function createPlanner() {
       } else scouts.clear();
       const search = new Search(atlas);
       const stepsLeft = Math.max(0,(options.turnLimit ?? 900)-arena.turnNo+1);
-      const context = {atlas, mode, exit, midpoint, field, search, claimed, pois, blocked, rallyId, waypoint, stepsLeft, squadSize:mice.length, scouts};
+      const shared = {atlas, exit, midpoint, field, search, claimed, pois, blocked, stepsLeft, squadSize:mice.length, scouts,tactics};
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
-      const recall = tailStalled && mode !== 'greedy' && mode !== 'evacuate' && !waypoint;
+      const recall = tailStalled && tactics.allowRecall;
       if (recall) command.recall = true;
-      for (const m of prioritized) {
+      for (const m of tactics.ordered) {
         const origin = key(m.position), start = atlas.points.get(origin);
+        const context = {...shared,...tactics.forMouse(m)};
+        Object.assign(context,returnPolicy(context,m,start));
+        const {mode,waypoint,instruction,homeAllowed,forced} = context;
         blocked.delete(origin);
         let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку', shortcut = false;
         const enemyNear = enemies.some(e => valid(e.position) && manhattan(m.position,e.position) <= 7 && !(e.dashCooldown > 0));
         const guard = mode !== 'greedy' && shieldFacing(m,enemies);
-        if (recall) { role = 'recall'; reason = 'Задержка остатка отряда обходится дороже отзыва'; }
+        const manual = tactics.manual(m,atlas,blocked);
+        if (manual) { ({cmd,path,target,role,reason} = manual); }
+        else if (recall) { role = 'recall'; reason = 'Задержка остатка отряда обходится дороже отзыва'; }
         else if (mode !== 'greedy' && cheeseCount(m) > 0 && ((m.hp <= 50) || (m.hp <= 75 && (enemyNear || balls.has(origin)))) &&
             !(exit && stepsLeft <= 1 && manhattan(m.position,exit) <= (m.speed || 5))) {
           cmd.heal = 1;
@@ -499,16 +510,18 @@ export function createPlanner() {
           if (typeof endId === 'number' && !search.has(endId) && !gear(m,'cap') &&
               (scouts.has(m.id) || field[start.i] >= 0 && (coinCount(m) >= 3 || mode === 'evacuate' ||
                 stepsLeft <= 12 || atlas.histories.get(m.id).stationary >= 2))) {
-            if (exit && field[start.i] > (m.speed || 5)*20 && !waypoint) {
+            if (forced && exit && field[start.i] > (m.speed || 5)*20 && !waypoint) {
               const candidate = evacuationGoal({...context,detourLength:field[start.i]},m,start);
               if (candidate?.shortcut) safeShortcut = candidate;
             }
             if (!safeShortcut) relaxed = relaxTraps();
           }
-          const strike = mode !== 'greedy' && mode !== 'evacuate' && !waypoint && stepsLeft > 3 &&
-            attack(m,enemies,search,atlas,blocked,mode === 'cautious');
+          const engage = instruction === 'fight';
+          const strikeBlocked = !homeAllowed && exit ? new Set(blocked).add(key(exit)) : blocked;
+          const strike = (engage || (mode !== 'greedy' && mode !== 'cautious')) && !forced && !waypoint && stepsLeft > 3 &&
+            attack(m,tactics.attackEnemies(m,enemies),search,atlas,strikeBlocked,engage);
           if (strike) {
-            cmd = strike.cmd; path = strike.path; target = strike.target; role = 'attack'; reason = 'Добить видимую мышь одним рывком';
+            cmd = strike.cmd; path = strike.path; target = strike.target; role = 'attack'; reason = strike.reason;
           } else {
             let goal = safeShortcut || goalForMouse(context,m,start);
             // The only remaining frontier can itself sit behind a known trap, before the
@@ -524,17 +537,18 @@ export function createPlanner() {
                   if (!claimed.has(n.i) && n.goods?.coins && !blocked.has(key(n.pos))) { path.length = i+1; break; }
                 }
               }
-              while (path.length && blocked.has(key(path.at(-1)))) path.pop();
+              const occupiedEnd = pos => blocked.has(key(pos)) || (exit && !homeAllowed && manhattan(pos,exit)===0);
+              while (path.length && occupiedEnd(path.at(-1))) path.pop();
               if (path.length > 1 && atlas.histories.get(m.id).stationary >= 2 &&
                   atlas.collisions.get(m.id)?.turn >= arena.turnNo-1) {
                 const stagger = 1 + (arena.turnNo % path.length);
-                if (!blocked.has(key(path[stagger-1]))) path.length = stagger;
+                if (!occupiedEnd(path[stagger-1])) path.length = stagger;
               }
               if (path.length) cmd.path = path;
               else if (goal.facing) cmd.facing = goal.facing;
               shortcut = goal.shortcut;
               role = goal.role; reason = goal.reason;
-              if (role === 'collect' || role === 'explore') { claimed.add(goal.id); pois.push(target); }
+              if (role === 'collect' || role === 'explore' || role === 'split') { claimed.add(goal.id); pois.push(target); }
             }
             if (!path.length && (!target || manhattan(target,m.position) > 0) && (start.unknown || !goal)) {
               // Turn toward unobserved cells. This also unlocks rearward corridors at the spawn.
@@ -546,7 +560,9 @@ export function createPlanner() {
         }
         const end = path.at(-1) || m.position;
         blocked.add(key(end));
-        if (path.length) claimed.add(atlas.points.get(key(end)).i);
+        const endId = path.length ? atlas.points.get(key(end))?.i : undefined;
+        if (endId !== undefined) claimed.add(endId);
+        tactics.remember(m,path);
         command.mice.push(cmd);
         atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m),shortcut});
         decisions.push({id:m.id,role,reason,target,path});

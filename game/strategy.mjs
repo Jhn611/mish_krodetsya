@@ -4,6 +4,7 @@ import { observeSpawn, createRingEstimator } from './rings.mjs';
 import { createTactics } from './tactics.mjs';
 import { BagObservations, rateLoot } from './economy.mjs';
 import { SpawnRoom, spawnDeparture, clearSpawnDoor } from './spawn.mjs';
+import { Survey } from './survey.mjs';
 const DELTAS = [[0, -1], [1, 0], [0, 1], [-1, 0]];
 const HEADS = ['up', 'right', 'down', 'left'];
 const GOODS = ['coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps'];
@@ -32,6 +33,7 @@ class Atlas {
   collisions = new Map();
   failedProbes = new Map();
   scouts = new Set();
+  survey = new Survey();
   estimatedScore = 0;
   economy = new BagObservations();
   lastBank = 0;
@@ -91,6 +93,7 @@ class Atlas {
   observe(a) {
     const t = a.turnNo;
     if (t === this.observedTurn) return;
+    this.survey.recordLosses(a);
     const mice = a.mice || [];
     const present = new Set(mice.map(m => m.id));
     for (const [cell,until] of this.failedProbes) if (until<t) this.failedProbes.delete(cell);
@@ -508,6 +511,12 @@ export function createPlanner(checkpoint) {
       }
       const claimed = new Set(), pois = [];
       const tactics = createTactics(arena,options,mice,atlas);
+      const surveyors=mice.filter(m=>{
+        const o=tactics.forMouse(m);
+        return ((o.mode==='evacuate' && o.instruction==='auto') || o.instruction==='escape') && !o.waypoint && !o.manual && !o.step;
+      });
+      if (surveyors.length || atlas.survey.assignments.size) atlas.survey.begin(atlas,surveyors,mice,rings);
+      const surveyIds=new Set(surveyors.map(m=>m.id));
       const scouts = atlas.scouts;
       const [minX,minY,maxX,maxY] = atlas.bounds;
       if (!exit && Math.min(maxX-minX,maxY-minY) >= 12) {
@@ -523,7 +532,7 @@ export function createPlanner(checkpoint) {
       const waypointSearch = atlas.nodes.length>6000 && mice.some(m=>tactics.forMouse(m).waypoint) ?
         new Search(atlas,atlas.nodes.length) : localSearch;
       const stepsLeft = Math.max(0,(options.turnLimit ?? 900)-arena.turnNo+1);
-      const shared = {atlas, exit, midpoint, field, claimed, pois, blocked, enemyApproach, stepsLeft, squadSize:mice.length, scouts,tactics};
+      const shared = {atlas, exit, midpoint, rings, field, claimed, pois, blocked, enemyApproach, stepsLeft, squadSize:mice.length, scouts,tactics};
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
@@ -535,7 +544,7 @@ export function createPlanner(checkpoint) {
         const {room,departedRoom}=atlas.histories.get(m.id);
         const order = tactics.forMouse(m);
         const search = order.waypoint ? waypointSearch : localSearch;
-        const context = {...shared,...order,search};
+        const context = {...shared,...order,search,survey:surveyIds.has(m.id) ? atlas.survey : null};
         Object.assign(context,returnPolicy(context,m,start));
         const {mode,waypoint,instruction,homeAllowed,forced} = context;
         blocked.delete(origin);
@@ -556,6 +565,7 @@ export function createPlanner(checkpoint) {
           reason = 'Встретить возможный удар спереди за 20 HP';
         } else {
           const forbidden = new Set((mode !== 'greedy' && !gear(m,'cap')) ? hazards : []);
+          if (!gear(m,'cap')) context.survey?.forbidRecentLosses(forbidden,atlas);
           const collision = atlas.collisions.get(m.id);
           if (collision?.until >= arena.turnNo) forbidden.add(atlas.points.get(collision.at)?.i);
           context.forbidden=forbidden;
@@ -567,6 +577,7 @@ export function createPlanner(checkpoint) {
               if (!ballIds.has(node.i) && (node.trap === 'teleport' || m.hp > 50)) fallback.delete(node.i);
             }
             if (collision?.until >= arena.turnNo) fallback.add(atlas.points.get(collision.at)?.i);
+            if (!gear(m,'cap')) context.survey?.forbidRecentLosses(fallback,atlas);
             if (fallback.size === forbidden.size) return false;
             search.run(m.position,fallback,atlas.spawns.has(origin),room);
             return true;
@@ -632,6 +643,7 @@ export function createPlanner(checkpoint) {
                   markerStatus='waiting'; reason='Путь к отметке временно занят · повторить на следующем ходу';
                 }
               }
+              if (goal.survey) context.survey.assign(m,goal.id,search.dist[goal.id]);
               if (role === 'collect' || role === 'explore' || role === 'split') { claimed.add(goal.id); pois.push(target); }
             }
             if (!waypoint && !path.length && (!target || manhattan(target,m.position) > 0) && (start.unknown || !goal)) {

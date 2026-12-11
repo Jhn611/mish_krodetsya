@@ -1,3 +1,5 @@
+import {searchAim,establishedPassage,protectivePickup} from './survey.mjs';
+
 const directions = [[0,-1],[1,0],[0,1],[-1,0]];
 const headings = ['up','right','down','left'];
 const distance = (a,b) => Math.abs(a[0]-b[0]) + Math.abs(a[1]-b[1]);
@@ -38,7 +40,7 @@ export function opening(atlas,n,goal) {
 
 export function evacuationGoal(c,m,start) {
   const {atlas,search,exit,field,midpoint,stepsLeft,claimed,pois} = c;
-  const aim=exit || midpoint;
+  const aim=c.survey ? searchAim(c,m) : exit || midpoint;
   if (!aim) return null;
   const speed=m.speed || 5, direct=exit && atlas.points.get(exit.join(','));
   const reached=direct && search.has(direct.i);
@@ -52,6 +54,12 @@ export function evacuationGoal(c,m,start) {
   const urgent=knownRoute && (knownLength <= speed*3 || history.shortcutTurns >= shortcutBudget ||
       stepsLeft <= Math.ceil(knownLength/speed)+c.squadSize+shortcutBudget);
   if (directGoal && urgent) return directGoal;
+  if (c.survey && !knownRoute) {
+    const supply=protectivePickup(c,m,start,aim);
+    if (supply) return supply;
+    const passage=establishedPassage(c,m);
+    if (passage) return passage;
+  }
   const initial=distance(start.pos,aim);
   let best=null, viaField=null;
   for (let j=0;j<search.length;j++) {
@@ -65,7 +73,8 @@ export function evacuationGoal(c,m,start) {
     }
     if (urgent || claimed.has(id) || (n.i !== start.i && c.blocked?.has(n.pos.join(',')))) continue;
     const remaining=distance(n.pos,aim);
-    const probe=!exit && !n.stops && remaining <= Math.max(speed*2,Math.floor(initial/8));
+    const probe=!exit && !n.stops && remaining <= Math.max(speed*2,Math.floor(initial/8)) &&
+      (!c.survey?.closed[id] || remaining<=speed);
     const open=opening(atlas,n,aim);
     if (!open && !probe) continue;
     const progress=initial-remaining;
@@ -80,11 +89,12 @@ export function evacuationGoal(c,m,start) {
     cost += Math.min(n.stops,4)*speed*0.6;
     if (!probe && open.remaining>remaining) cost+=speed;
     if (probe && remaining <= speed) cost-=speed*2;
-    for (const p of pois) if (distance(n.pos,p)<=speed) cost+=speed;
+    if (c.survey) cost+=c.survey.cost(m,n);
+    else for (const p of pois) if (distance(n.pos,p)<=speed) cost+=speed;
     if (!best || cost<best.cost) {
       best={id,cost,role:'explore',reason:knownRoute ? 'Проверить близкий срез длинного обхода к выходу' :
         probe ? 'Проверить клетку около предполагаемого центра' : 'Проверить ближайший перспективный проход к выходу',
-        facing:!length && open ? open.facing : undefined,shortcut:knownRoute};
+        facing:!length && open ? open.facing : undefined,shortcut:knownRoute,survey:!!c.survey};
     }
   }
   return best || directGoal || viaField;

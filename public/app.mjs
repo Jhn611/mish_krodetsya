@@ -8,12 +8,12 @@ const num = (n) => (n == null ? '—' : n.toLocaleString('ru-RU'));
 const modes = {
   balanced: ['Баланс', 'Разведывает, собирает груз и атакует, когда может добить соперника.'],
   cautious: ['Осторожная', 'Берегает носителей, раньше возвращает груз и избегает атак по своей инициативе.'],
-  evacuate: ['Эвакуация', 'Ищет короткий путь к выходу, в том числе с пустым карманом.'],
+  evacuate: ['Эвакуация', 'При приказе «Автопилот» ищет выход даже с пустым карманом.'],
 };
 const commands = {
-  auto: ['Автопилот', 'Следовать профилю стратегии'],
+  auto: ['Автопилот', 'Мыши выбирают задачу по своему профилю.'],
   coins: ['Искать монеты', 'Найти монету, закончить ход на ней и доставить груз'],
-  escape: ['Побег', 'Искать выход и эвакуироваться'],
+  escape: ['Побег', 'Искать выход при любом профиле. «Автопилот» вернёт обычное поведение.'],
   split: ['Разделиться', 'Развести разведчиков по разным участкам карты'],
   fight: ['Сражаться', 'Искать подходящую цель для атаки'],
   explore: ['Исследовать', 'Открывать новые проходы'],
@@ -196,7 +196,7 @@ function renderSquad(arena, plan) {
       button.type = 'button';
       button.className = 'roster-unit';
       button.dataset.id = id;
-      button.innerHTML = '<strong></strong><small></small><span class="unit-action"></span><span class="unit-reason"></span><span class="unit-outcome"></span>';
+      button.innerHTML = '<strong></strong><small></small><span class="unit-action"></span><span class="unit-reason"></span><span class="unit-outcome"></span><span class="unit-waypoint unit-reason" hidden></span>';
       return button;
     }));
   }
@@ -221,6 +221,14 @@ function renderSquad(arena, plan) {
     const outcome = unitOutcome(mouse, previous.get(id), result);
     button.children[4].textContent = outcome ? 'Итог · ' + outcome : '';
     button.children[4].classList.toggle('negative', Boolean(result?.reason || mouse?.hp < previous.get(id)?.hp));
+    const marker = decision?.waypoint;
+    button.children[5].hidden = !mouse || !marker;
+    if (mouse && marker) {
+      const label = marker.scope === 'mouse' ? 'Личная точка' : 'Точка отряда';
+      const states = { approaching:'в пути', waiting:'ждёт доступа', blocked:'проход закрыт',
+        paused:'движение отложено', reached:'достигнута' };
+      button.children[5].textContent = label + ' (' + marker.position.join(', ') + ') · ' + (states[marker.status] || marker.status);
+    }
     button.title = mouse ? 'Двойной щелчок — показать на карте' : 'Состояние по последнему ответу арены';
   });
   $('squad-count').textContent = roster.length ? mice.size + ' из ' + roster.length + ' в строю' : '—';

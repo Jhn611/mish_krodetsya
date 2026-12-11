@@ -4,8 +4,10 @@ import { extname } from 'node:path';
 import { createPlanner } from './game/strategy.mjs';
 import { LiveSession } from './server/live.mjs';
 import { createJournal } from './server/journal.mjs';
+import { createSimulationJournalReceiver } from './server/simulation-journal.mjs';
 
 const live = new LiveSession({ createPlanner, journalFactory: createJournal });
+const simulationLogs = createSimulationJournalReceiver(createJournal);
 const port = Number(process.env.PORT || 4173);
 const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
 const types = {
@@ -27,13 +29,13 @@ function reply(res, status, body, type = 'application/json') {
   res.end(type === 'application/json' ? JSON.stringify(body) : body);
 }
 
-async function bodyOf(req) {
+async function bodyOf(req, limit = 16384) {
   if (!req.headers['content-type']?.startsWith('application/json')) throw new Error('Требуется JSON.');
   const chunks = [];
   let size = 0;
   for await (const chunk of req) {
     size += chunk.length;
-    if (size > 16384) throw new Error('Слишком большой запрос.');
+    if (size > limit) throw new Error('Слишком большой запрос.');
     chunks.push(chunk);
   }
   const body = JSON.parse(Buffer.concat(chunks).toString() || '{}');
@@ -63,6 +65,10 @@ const server = http.createServer(async (req, res) => {
         (req.headers.origin && req.headers.origin !== 'http://' + req.headers.host)
       )
         return reply(res, 403, { error: 'Запрос отклонён.' });
+      if (route === '/control/simulation-log') {
+        const turn = await bodyOf(req, 128 * 1024);
+        return reply(res, 200, await simulationLogs.accept(turn));
+      }
       const body = await bodyOf(req);
       if (route === '/control/info') {
         if (!['rounds', 'logs'].includes(body.resource)) throw new Error('Неизвестный источник.');

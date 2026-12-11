@@ -51,6 +51,43 @@ let toastTimer,
   localAvailable = true,
   previousRound = null;
 let diagnosticResource = null;
+let localJournal;
+
+function showJournalFile() {
+  const file = source === 'live' ? live.logFile : localJournal?.file;
+  const error = source === 'live' ? live.logError : localJournal?.error;
+  const node = $('journal-file');
+  node.hidden = !file && !error;
+  node.textContent = [file, error].filter(Boolean).join(' · ');
+}
+
+async function flushLocalJournal(session) {
+  if (session.sending || session.retryTimer) return;
+  session.sending = true;
+  while (session.records.length) {
+    try {
+      const result = await api('simulation-log', session.records[0], { signal: AbortSignal.timeout(8000), keepalive: true });
+      session.file = result.file;
+      session.error = null;
+      session.records.shift();
+    } catch (error) {
+      session.error = 'Запись ожидает повтора: ' + error.message;
+      session.retryTimer = setTimeout(() => {
+        session.retryTimer = null;
+        void flushLocalJournal(session);
+      }, 3000);
+      break;
+    }
+    if (session === localJournal) showJournalFile();
+  }
+  session.sending = false;
+  if (session === localJournal) showJournalFile();
+}
+
+function queueLocalRecord(fields) {
+  localJournal.records.push({ sessionId: localJournal.id, ...fields });
+  void flushLocalJournal(localJournal);
+}
 
 function feedback(message) {
   $('toast').hidden = false;
@@ -86,6 +123,8 @@ function planLocal() {
 }
 function reset(seed) {
   pause();
+  if (localJournal?.started && !sim.done) queueLocalRecord({ kind: 'end' });
+  localJournal = { id: crypto.randomUUID(), records: [], sending: false, started: false, file: null, error: null };
   local.seed = seed;
   local.waypoint = null;
   sim = createSimulation({ seed, maxTurns: local.limit });
@@ -108,8 +147,21 @@ function pause() {
 }
 function step(command = localPlan?.command) {
   if (sim.done || source !== 'local') return;
+  const { roundId, turnNo } = localArena;
+  const previousEvent = world.events.at(-1);
+  const fromPlanner = command === localPlan.command;
+  const decisions = fromPlanner ? localPlan.decisions : [];
   localArena = sim.step(command);
   world = sim.inspect();
+  const firstEvent = localJournal.started ? world.events.indexOf(previousEvent) + 1 : 0;
+  localJournal.started = true;
+  queueLocalRecord({
+    kind: 'turn', roundId, turnNo, playedAt: new Date().toISOString(), seed: local.seed,
+    maxTurns: local.limit, centerKnown: local.centerKnown, mode: local.mode, waypoint: local.waypoint,
+    actor: fromPlanner ? 'autopilot' : 'captain', command, decisions,
+    moves: localArena.moves, trapEvents: localArena.trapEvents, events: world.events.slice(firstEvent),
+    mice: localArena.mice, stats: world.stats, done: sim.done,
+  });
   planLocal();
   if (sim.done) {
     pause();
@@ -139,12 +191,13 @@ function play() {
   tick();
 }
 
-async function api(path, body) {
+async function api(path, body, options = {}) {
   const response = await fetch('/control/' + path, {
     method: body === undefined ? 'GET' : 'POST',
     headers: body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: body === undefined ? undefined : JSON.stringify(body),
     cache: 'no-store',
+    ...options,
   });
   const data = await response.json();
   if (!response.ok) throw new Error(data.error || 'Ошибка локального сервера');
@@ -365,6 +418,7 @@ function render() {
   $('recall-row').hidden = remaining < 1 || remaining > 3 || (isLive ? !live.running : sim.done);
   $('recall').disabled = isLive && live.recallPending;
   $('log-count').textContent = events.length ? 'Записей: ' + events.length : '';
+  showJournalFile();
   $('events').innerHTML =
     events
       .slice(-18)

@@ -1,7 +1,5 @@
-import { patterns } from './art.mjs';
-
-const FLOOR = '#394149',
-  key = (x, y) => x + ',' + y;
+const key = (x, y) => x + ',' + y;
+const facingAngle = { up: -Math.PI / 2, down: Math.PI / 2, left: Math.PI, right: 0 };
 export function createMap(canvas, onCell, onCoordinates, onZoom) {
   const ctx = canvas.getContext('2d');
   let scene,
@@ -50,34 +48,34 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     ctx.font = size + 'px Consolas,monospace';
     ctx.fillText(s, x, y);
   }
-  function drawMouse(x, y, a, enemy, id, selected) {
-    const c = enemy ? '#f07d83' : '#67e1ca',
-      pix = Math.max(0.47, Math.min(1.7, a * 0.115));
+  function drawMouse(x, y, cell, mouse, enemy, selected) {
+    const color = enemy ? '#fa858d' : '#6ee6cb';
+    const radius = Math.max(2, Math.min(11, cell * 0.4));
     ctx.save();
     ctx.translate(x, y);
-    ctx.fillStyle = '#080d13';
-    ctx.beginPath();
-    ctx.ellipse(0, 1, 8 * pix, 3 * pix, 0, 0, Math.PI * 2);
-    ctx.fill();
-    if (id === selected) {
+    if (mouse.id === selected) {
       ctx.beginPath();
-      ctx.ellipse(0, -1, Math.max(8, a * 1.15), Math.max(5, a * 0.66), 0, 0, 2 * Math.PI);
-      ctx.strokeStyle = c;
-      ctx.lineWidth = 1.5;
+      ctx.arc(0, 0, radius + 2, 0, 2 * Math.PI);
+      ctx.strokeStyle = '#d2fff4';
+      ctx.lineWidth = 1.2;
       ctx.stroke();
     }
-    for (let row = 0; row < patterns.mouse.length; row++) {
-      const bits = patterns.mouse[row];
-      for (let i = 0; i < bits.length; i++) {
-        if (bits[i] === '.') continue;
-        rect(
-          (i - 8) * pix,
-          (row - 7) * pix,
-          pix + 0.13,
-          pix + 0.13,
-          bits[i] === 'B' ? '#102326' : row < 3 ? (enemy ? '#ffb8b4' : '#b4ffeb') : c,
-        );
-      }
+    ctx.rotate(facingAngle[mouse.facing] ?? 0);
+    ctx.scale(radius, radius);
+    polygon(
+      [
+        [-0.85, -0.62],
+        [0.14, -0.73],
+        [1.12, 0],
+        [0.14, 0.73],
+        [-0.85, 0.62],
+      ],
+      color,
+    );
+    if (cell >= 13) {
+      dot(0.08, -0.52, 0.3, enemy ? '#ffb6bb' : '#b3ffee');
+      dot(0.08, 0.52, 0.3, enemy ? '#ffb6bb' : '#b3ffee');
+      dot(0.58, -0.2, 0.11, '#152525');
     }
     ctx.restore();
   }
@@ -126,97 +124,45 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       for (const [x, y] of known?.walls || arena.walls || []) tiles.set(key(x, y), [x, y, '#']);
       for (const m of arena.mice || []) tiles.set(key(...m.position), [...m.position, '.']);
     }
-    const tileList = [...tiles.values()].sort((p, q) => p[0] + p[1] - q[0] - q[1]);
-    if (!tileList.length) {
+    if (!tiles.size) {
+      transform = null;
       textAt('Ожидание обзора арены', w / 2, h / 2, '#a7b0ba', 'center', 13);
       return;
     }
-    let minU = Infinity,
-      maxU = -Infinity,
-      minV = Infinity,
-      maxV = -Infinity;
-    // Keep local observer and exploration views aligned. Raw API positions may be far from (0,0).
-    const extent = world ? world.width * 0.66 : null;
-    if (world) {
-      minU = -extent;
-      maxU = extent;
-      minV = world.center[0] + world.center[1] - extent;
-      maxV = world.center[0] + world.center[1] + extent;
-    } else
-      for (const [x, y] of tileList) {
-        minU = Math.min(minU, x - y);
-        maxU = Math.max(maxU, x - y);
-        minV = Math.min(minV, x + y);
-        maxV = Math.max(maxV, x + y);
+    // Local views keep the same frame when switching fog of war. API coordinates may be offset.
+    let minX = 0,
+      minY = 0,
+      maxX = world?.width - 1,
+      maxY = world?.height - 1;
+    if (!world) {
+      minX = minY = Infinity;
+      maxX = maxY = -Infinity;
+      for (const [x, y] of tiles.values()) {
+        minX = Math.min(minX, x);
+        maxX = Math.max(maxX, x);
+        minY = Math.min(minY, y);
+        maxY = Math.max(maxY, y);
       }
-    const a =
-        Math.min(
-          (w - 36) / Math.max(maxU - minU + 3, 10),
-          ((h - 37) * 1.86) / Math.max(maxV - minV + 3, 10),
-        ) * zoom,
-      b = a / 1.86;
-    const ox = w / 2 - ((maxU + minU) / 2) * a + pan[0],
-      oy = h / 2 - ((maxV + minV) / 2) * b + pan[1] + 4;
-    const screen = (x, y) => [ox + (x - y) * a, oy + (x + y) * b];
-    transform = { a, b, ox, oy };
-    const z = a * 0.68;
-    // The map has one projected diamond per game cell, with exposed wall faces.
-    for (const [x, y, t] of tileList) {
+    }
+    const cell =
+      Math.min((w - 36) / Math.max(10, maxX - minX + 1), (h - 32) / Math.max(10, maxY - minY + 1)) * zoom;
+    const half = cell / 2;
+    const ox = w / 2 - ((minX + maxX) / 2) * cell + pan[0];
+    const oy = h / 2 - ((minY + maxY) / 2) * cell + pan[1];
+    const screen = (x, y) => [ox + x * cell, oy + y * cell];
+    transform = { cell, ox, oy };
+    for (const [x, y, t] of tiles.values()) {
       const [cx, cy] = screen(x, y);
-      if (cx < -a || cx > w + a || cy < -b - z || cy > h + b + z) continue;
-      const wall = t === '#',
-        lift = wall ? z : 0,
-        top = cy - lift;
-      const noise = Math.abs(Math.imul(x + 17, 173) ^ Math.imul(y + 131, 229)) % 6;
-      if (wall) {
-        polygon(
-          [
-            [cx - a, top],
-            [cx, top + b],
-            [cx, cy + b],
-            [cx - a, cy],
-          ],
-          '#30363b',
-        );
-        polygon(
-          [
-            [cx, top + b],
-            [cx + a, top],
-            [cx + a, cy],
-            [cx, cy + b],
-          ],
-          '#222b33',
-        );
-        const stone = ['#6b7377', '#747b7d', '#737b80', '#68737a', '#798082', '#6f787e'][noise];
-        polygon(
-          [
-            [cx, top - b],
-            [cx + a, top],
-            [cx, top + b],
-            [cx - a, top],
-          ],
-          stone,
-          '#989e9e68',
-        );
-        if (a > 4 && noise === 1)
-          line(cx - a * 0.48, top - b * 0.27, cx + a * 0.15, top - b * 0.64, '#a1a6a877', 0.7);
-      } else {
-        const color =
-          t === 'S'
-            ? '#39524e'
-            : t === 'E'
-              ? '#705998'
-              : [FLOOR, '#3d464d', '#41484e', '#394149', '#42494f', '#3d454c'][noise];
-        polygon(
-          [
-            [cx, cy - b],
-            [cx + a, cy],
-            [cx, cy + b],
-            [cx - a, cy],
-          ],
-          color,
-          '#242e3466',
-        );
+      if (cx < -half || cx > w + half || cy < -half || cy > h + half) continue;
+      const color = t === '#' ? '#738291' : t === 'S' ? '#244b48' : t === 'E' ? '#675489' : '#26323b';
+      const left = Math.round((cx - half) * dpr) / dpr,
+        top = Math.round((cy - half) * dpr) / dpr;
+      const right = Math.round((cx + half) * dpr) / dpr,
+        bottom = Math.round((cy + half) * dpr) / dpr;
+      rect(left, top, right - left, bottom - top, color);
+      if (cell >= 10 && t !== '#') {
+        line(left, top, right, top, '#b0d7eb22', 0.65);
+        line(left, top, left, bottom, '#b0d7eb22', 0.65);
       }
     }
     const data = full && world ? world : arena;
@@ -248,13 +194,13 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
       (x, y) => rect(x - 1, y - 2, 2.5, 2.5, '#99abbc'),
     );
     drawPoints(data.coins, (x, y) => {
-      const r = Math.max(1.4, Math.min(4.2, a * 0.32));
+      const r = Math.max(1.2, Math.min(4.2, cell * 0.29));
       dot(x, y - 0.7, r + 1, '#372817');
       dot(x, y - 1.4, r, '#e9a83e');
       rect(x - 0.45, y - r - 1, 1, r * 1.4, '#ffdd76');
     });
     drawPoints([...(data.traps || []), ...(full && world ? world.hiddenTraps : [])], (x, y, e) => {
-      const s = Math.max(2, Math.min(5, a * 0.48));
+      const s = Math.max(1.5, Math.min(5, cell * 0.37));
       if (e.type === 'ball') {
         dot(x, y - s * 0.5, s, e.active ? '#db8069' : '#929194');
         dot(x - s * 0.3, y - s, 0.7, '#ffe5b0');
@@ -266,15 +212,15 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     const exit = full && world ? world.center : known?.exit;
     if (exit) {
       const [x, y] = screen(...exit),
-        s = Math.max(6, Math.min(a * 1.25, 19));
+        s = Math.max(3, Math.min(cell * 0.44, 14));
       ctx.save();
       ctx.shadowColor = '#b589ff';
       ctx.shadowBlur = 8;
       polygon(
         [
-          [x, y - s * 0.65],
+          [x, y - s],
           [x + s, y],
-          [x, y + s * 0.65],
+          [x, y + s],
           [x - s, y],
         ],
         '#6e5797',
@@ -307,8 +253,8 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
         ctx.restore();
       }
     }
-    drawPoints(data.enemy, (x, y, m) => drawMouse(x, y, a, true, m.id, selected));
-    drawPoints(arena.mice, (x, y, m) => drawMouse(x, y, a, false, m.id, selected));
+    drawPoints(data.enemy, (x, y, m) => drawMouse(x, y, cell, m, true, selected));
+    drawPoints(arena.mice, (x, y, m) => drawMouse(x, y, cell, m, false, selected));
     const pick = arena.mice?.find((m) => m.id === selected) || arena.mice?.[0];
     if (pick) {
       const [x, y] = screen(...pick.position);
@@ -329,14 +275,17 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
   function point(e) {
     if (!transform) return null;
     const r = canvas.getBoundingClientRect(),
-      { ox, oy, a, b } = transform,
-      u = (e.clientX - r.left - ox) / a,
-      v = (e.clientY - r.top - oy) / b;
-    return [Math.round((v + u) / 2), Math.round((v - u) / 2)];
+      { ox, oy, cell } = transform;
+    return [
+      Math.floor((e.clientX - r.left - ox) / cell + 0.5),
+      Math.floor((e.clientY - r.top - oy) / cell + 0.5),
+    ];
   }
-  function setZoom(n) {
-    zoom = Math.max(0.65, Math.min(5, n));
-    if (zoom === 1) pan = [0, 0];
+  function setZoom(n, focusX = 0, focusY = 0) {
+    const next = Math.max(0.65, Math.min(8, n));
+    const ratio = next / zoom;
+    pan = [focusX + (pan[0] - focusX) * ratio, focusY + (pan[1] - focusY) * ratio];
+    zoom = next;
     onZoom(zoom);
     render();
   }
@@ -344,7 +293,12 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     'wheel',
     (e) => {
       e.preventDefault();
-      setZoom(zoom * (e.deltaY > 0 ? 1 / 1.25 : 1.25));
+      const bounds = canvas.getBoundingClientRect();
+      setZoom(
+        zoom * (e.deltaY > 0 ? 1 / 1.25 : 1.25),
+        e.clientX - bounds.left - bounds.width / 2,
+        e.clientY - bounds.top - bounds.height / 2,
+      );
     },
     { passive: false },
   );
@@ -373,5 +327,12 @@ export function createMap(canvas, onCell, onCoordinates, onZoom) {
     drag = null;
   });
   new ResizeObserver(() => render()).observe(canvas);
-  return { render, fit: () => setZoom(1), change: (delta) => setZoom(zoom * (delta > 0 ? 1.35 : 1 / 1.35)) };
+  return {
+    render,
+    fit() {
+      pan = [0, 0];
+      setZoom(1);
+    },
+    change: (delta) => setZoom(zoom * (delta > 0 ? 1.35 : 1 / 1.35)),
+  };
 }

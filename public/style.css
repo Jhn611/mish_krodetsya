@@ -383,7 +383,7 @@ h2 {
   height: 14px;
 }
 .map-stage {
-  height: clamp(360px, 31.8vw, 480px);
+  height: clamp(380px, 39vw, 560px);
   background: #10161b;
   position: relative;
   isolation: isolate;

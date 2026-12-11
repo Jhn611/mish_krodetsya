@@ -1,0 +1,335 @@
+import { request as httpsRequest } from 'node:https';
+import { setTimeout as delay } from 'node:timers/promises';
+
+const origins = new Map([
+  ['test', 'https://games-test.datsteam.dev'],
+  ['prod', 'https://games.datsteam.dev'],
+]);
+const listFields = ['mice', 'enemy', 'cells', 'walls', 'coins', 'cheese', 'bags', 'boots', 'belts', 'armors', 'caps', 'traps', 'trapEvents', 'moves'];
+const requestSpacing = 350;
+const clock = () => performance.now();
+const infoPaths = new Map([['rounds', '/api/rounds'], ['logs', '/api/logs']]);
+
+function checkCredentials(environment, token) {
+  if (!origins.has(environment)) throw new Error('Неизвестный игровой сервер.');
+  if (typeof token !== 'string' || !/^[\x21-\x7E]{1,8192}$/.test(token)) throw new Error('Проверьте токен команды.');
+}
+
+function errorText(error, token) {
+  const text = String(error?.message || 'Ошибка соединения');
+  return (token ? text.replaceAll(token, '•••') : text).slice(0, 360);
+}
+
+async function sendRequest(url, { token, body, signal }) {
+  const headers = { 'X-Auth-Token': token, Accept: 'application/json' };
+  const data = body === undefined ? undefined : JSON.stringify(body);
+  if (data !== undefined) {
+    headers['Content-Type'] = 'application/json';
+    headers['Content-Length'] = Buffer.byteLength(data);
+  }
+  return new Promise((resolve, reject) => {
+    // node:https keeps connections alive on Node 20 and does not follow redirects.
+    const req = httpsRequest(url, { method: data === undefined ? 'GET' : 'POST', headers, signal }, res => {
+      let raw = '';
+      res.setEncoding('utf8');
+      res.on('data', chunk => { raw += chunk; });
+      res.on('error', reject);
+      res.on('end', () => {
+        let body;
+        try { body = JSON.parse(raw); } catch { body = null; }
+        resolve({ status: res.statusCode, body, retryAfter: res.headers['retry-after'] });
+      });
+    });
+    req.on('error', reject);
+    req.end(data);
+  });
+}
+
+function retryDelay(header) {
+  if (!header) return 0;
+  const seconds = Number(header);
+  if (Number.isFinite(seconds)) return Math.max(0, seconds * 1000);
+  return Math.max(0, Date.parse(header) - Date.now()) || 0;
+}
+
+function readArena(value) {
+  if (!value || typeof value.roundId !== 'string' || !value.roundId || !Number.isSafeInteger(value.turnNo) || value.turnNo < 0) {
+    throw new Error('Сервер не вернул идентификаторы раунда и хода.');
+  }
+  const arena = { ...value };
+  for (const name of listFields) {
+    if (arena[name] == null) arena[name] = [];
+    if (!Array.isArray(arena[name])) throw new Error('Некорректное поле арены ' + name + '.');
+  }
+  return arena;
+}
+
+function livingMice(arena) {
+  return (arena?.mice ?? []).filter(mouse => mouse && (mouse.hp === undefined || mouse.hp > 0));
+}
+
+function recallGroup(arena) {
+  const mice = livingMice(arena);
+  if (!mice.length || mice.length > 3 || mice.some(mouse => !mouse.id)) return null;
+  return JSON.stringify([arena.roundId, ...mice.map(mouse => mouse.id).sort()]);
+}
+
+function captainRecall(arena, plan) {
+  return {
+    ...plan,
+    command: { roundId: arena.roundId, turnNo: arena.turnNo, recall: true, mice: [] },
+    decisions: livingMice(arena).map(({ id }) => ({
+      id, role: 'recall', reason: 'Отзыв по команде капитана', target: null, path: [],
+    })),
+  };
+}
+
+function blankState() {
+  return {
+    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null,
+    lastError: null, log: [], requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
+  };
+}
+
+export class LiveSession {
+  #createPlanner;
+  #transport;
+  #state = blankState();
+  #run = null;
+  #info = null;
+  #nextRequestAt = 0;
+  #lastAttempt = null;
+
+  constructor({ createPlanner, transport = sendRequest }) {
+    this.#createPlanner = createPlanner;
+    this.#transport = transport;
+  }
+
+  snapshot() {
+    return this.#state;
+  }
+
+  start({ environment, token, options = {} }) {
+    if (this.#run) throw new Error('Сессия уже запущена.');
+    checkCredentials(environment, token);
+    if (this.#info) this.#finishInfo(this.#info, new Error('Запуск автопилота прервал диагностический запрос.'));
+    const run = { environment, token, controller: new AbortController(), planner: this.#createPlanner(), recall: null };
+    this.#state = { ...blankState(), running: true, phase: 'connecting', environment, options: { ...options } };
+    this.#run = run;
+    this.#log('info', 'Подключение к ' + (environment === 'test' ? 'тестовому' : 'турнирному') + ' серверу.');
+    void this.#play(run);
+    return this.snapshot();
+  }
+
+  updateOptions(options) {
+    this.#state.options = { ...this.#state.options, ...options };
+    return this.snapshot();
+  }
+
+  requestRecall() {
+    const { arena, environment, plan } = this.#state;
+    if (!this.#run) throw new Error('Сначала подключите автопилот.');
+    const group = recallGroup(arena);
+    if (!group) throw new Error('Отзыв доступен, когда на арене осталось от одной до трёх ваших мышей.');
+    if (this.#run.recall) throw new Error('Отзыв уже запрошен.');
+    const sent = this.#lastAttempt === JSON.stringify([environment, arena.roundId, arena.turnNo]);
+    if (sent && plan?.command?.recall) throw new Error('Автопилот уже отправил отзыв на этом ходу.');
+    this.#run.recall = { group, sentTurn: null };
+    this.#state.recallPending = true;
+    if (!sent && plan) this.#state.plan = captainRecall(arena, plan);
+    this.#log('info', 'Капитан запросил отзыв отряда.');
+    return this.snapshot();
+  }
+
+  async readInfo({ resource, environment, token } = {}) {
+    if (!infoPaths.has(resource)) throw new Error('Выберите расписание или журнал.');
+    if (this.#info) throw new Error('Предыдущий диагностический запрос ещё выполняется.');
+    if (!this.#run) checkCredentials(environment, token);
+    const run = this.#run || { environment, token, controller: new AbortController() };
+    return new Promise((resolve, reject) => {
+      const job = { run, offline: !this.#run, resource, resolve, reject, controller: new AbortController() };
+      this.#info = job;
+      job.timer = setTimeout(() => this.#finishInfo(job, new Error('Время ожидания истекло. Попробуйте повторить запрос.')), 9000);
+      if (job.offline) void this.#readInfo(job);
+    });
+  }
+
+  #finishInfo(job, error, value) {
+    if (this.#info !== job) return;
+    clearTimeout(job.timer);
+    this.#info = null;
+    job.controller.abort();
+    const message = error && errorText(error, job.run.token);
+    if (job.offline) job.run.token = '';
+    if (error) job.reject(new Error(message));
+    else job.resolve(value);
+  }
+
+  async #readInfo(job, turnBoundary = null) {
+    try {
+      const signal = AbortSignal.any([job.run.controller.signal, job.controller.signal]);
+      await this.#slot(signal);
+      let requestSignal = signal;
+      if (turnBoundary !== null) {
+        // Leave enough time before the next arena request even if diagnostics time out.
+        const budget = Math.floor(turnBoundary - clock() - 100);
+        if (budget < requestSpacing) return;
+        requestSignal = AbortSignal.any([signal, AbortSignal.timeout(budget)]);
+      }
+      const value = await this.#request(job.run, infoPaths.get(job.resource), undefined, requestSignal);
+      const valid = job.resource === 'logs' ? Array.isArray(value) : Array.isArray(value.rounds);
+      if (!valid) throw new Error('Некорректный ответ сервера на запрос диагностики.');
+      this.#finishInfo(job, null, value);
+    } catch (error) {
+      this.#finishInfo(job, error);
+    }
+  }
+
+  stop() {
+    if (this.#run) {
+      this.#log('info', 'Управление остановлено.');
+      this.#end('stopped');
+    } else if (this.#info) this.#finishInfo(this.#info, new Error('Запрос остановлен.'));
+    return this.snapshot();
+  }
+
+  #end(phase) {
+    if (this.#info) this.#finishInfo(this.#info, new Error('Сессия остановлена.'));
+    this.#run.controller.abort();
+    this.#run.token = '';
+    if (this.#run.recall && this.#run.recall.sentTurn === null) this.#state.plan = null;
+    this.#run = null;
+    this.#state.recallPending = false;
+    this.#state.running = false;
+    this.#state.phase = phase;
+  }
+
+  #log(type, message) {
+    const { log, arena } = this.#state;
+    log.push({ time: new Date().toISOString(), turnNo: arena?.turnNo ?? null, type, message });
+    if (log.length > 100) log.shift();
+  }
+
+  async #slot(signal) {
+    // The clock survives stop/start. A reconnect cannot burst through the token quota.
+    while (this.#nextRequestAt > clock()) {
+      await delay(Math.max(1, Math.ceil(this.#nextRequestAt - clock())), undefined, { signal });
+    }
+    signal.throwIfAborted();
+  }
+
+  async #request(run, path, body, signal = run.controller.signal) {
+    signal.throwIfAborted();
+    const url = origins.get(run.environment) + path;
+    this.#nextRequestAt = clock() + requestSpacing;
+    this.#state.requests++;
+    const response = await this.#transport(url, {
+      token: run.token, body, signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
+    });
+    signal.throwIfAborted();
+    const { status, body: result } = response;
+    if (status === 429) {
+      this.#nextRequestAt = Math.max(this.#nextRequestAt, clock() + Math.max(1000, retryDelay(response.retryAfter)));
+    }
+    if (status !== 200 || result?.code || result?.errors?.length) {
+      const details = Array.isArray(result?.errors) ? result.errors.join(' · ') : String(result?.error || '');
+      const code = result?.code ? ' / ' + result.code : '';
+      const e = new Error('HTTP ' + status + code + (details ? ' — ' + details : ''));
+      e.status = status;
+      throw e;
+    }
+    if (result === null || typeof result !== 'object') throw new Error('Игровой сервер прислал некорректный JSON.');
+    return result;
+  }
+
+  async #play(run) {
+    const signal = run.controller.signal;
+    let failures = 0;
+    while (!signal.aborted) {
+      let operation = 'arena';
+      try {
+        await this.#slot(signal);
+        const sentAt = clock();
+        const arena = readArena(await this.#request(run, '/api/arena'));
+        const receivedAt = clock();
+        const seconds = arena.nextTurnIn;
+        const deadline = Number.isFinite(seconds) && seconds > 0
+          ? receivedAt + seconds * 1000 - Math.min((receivedAt - sentAt) / 2, 250)
+          : null;
+        const old = this.#state.arena;
+        const fresh = old?.roundId !== arena.roundId || old?.turnNo !== arena.turnNo;
+        this.#state.arena = arena;
+        if (fresh) this.#state.plan = null;
+        if (run.recall) {
+          const { group, sentTurn } = run.recall;
+          if (group !== recallGroup(arena) || (sentTurn !== null && arena.turnNo !== sentTurn)) {
+            if (sentTurn === null) this.#log('info', 'Состав отряда изменился. Запрос отзыва снят.');
+            run.recall = null;
+            this.#state.recallPending = false;
+          }
+        }
+        if (old?.roundId !== arena.roundId) {
+          if (old) {
+            run.planner = this.#createPlanner();
+            this.updateOptions({ waypoint: null, exit: null });
+          }
+          this.#log('info', 'Начался раунд ' + arena.roundId + '.');
+        }
+        this.#state.phase = 'playing';
+        const key = JSON.stringify([this.#state.environment, arena.roundId, arena.turnNo]);
+        let missed = key !== this.#lastAttempt;
+        if (key !== this.#lastAttempt && (deadline === null || this.#nextRequestAt < deadline)) {
+          // Plan during the mandatory GET/POST gap. The next plan picks up operator edits.
+          const plan = run.planner.plan(arena, this.#state.options);
+          const command = plan?.command;
+          if (command?.roundId !== arena.roundId || command.turnNo !== arena.turnNo || !Array.isArray(command.mice)) {
+            throw new Error('Планировщик вернул команду для другой арены или хода.');
+          }
+          this.#state.plan = run.recall ? captainRecall(arena, plan) : plan;
+          await this.#slot(signal);
+          if (deadline === null || clock() < deadline) {
+            operation = 'move';
+            // A network timeout can occur after the jury has accepted the batch.
+            // Mark the turn before sending and always read the arena again on failure.
+            this.#lastAttempt = key;
+            missed = false;
+            if (run.recall) {
+              // requestRecall can arrive while waiting for the POST slot.
+              // Consume it before sending, even if the acknowledgement gets lost.
+              run.recall.sentTurn = arena.turnNo;
+              this.#log('info', 'Отправлен отзыв по команде капитана.');
+            }
+            await this.#request(run, '/api/move', this.#state.plan.command);
+            this.#state.movesSent++;
+            this.#state.lastError = null;
+          }
+        }
+        if (missed && fresh) {
+          this.#state.missedDeadlines++;
+          this.#log('warn', 'Окно текущего хода истекло до отправки команды.');
+        }
+        const job = this.#info;
+        if (job?.run === run && !missed && deadline !== null && deadline - Math.max(clock(), this.#nextRequestAt) > requestSpacing + 100) {
+          await this.#readInfo(job, deadline);
+        }
+        failures = 0;
+        const untilNext = deadline === null ? 0 : deadline - clock() + 20;
+        if (untilNext > 0) await delay(Math.ceil(untilNext), undefined, { signal });
+      } catch (err) {
+        if (signal.aborted) return;
+        const message = errorText(err, run.token);
+        this.#state.lastError = message;
+        this.#log('error', message);
+        if ([401, 403].includes(err.status) || (err.status === 400 && /token|токен/i.test(message))) {
+          this.#end('error');
+          return;
+        }
+        this.#state.phase = 'retrying';
+        // A stale move requires a fresh arena immediately. The limiter still applies.
+        const stale = operation === 'move' && err.status === 400;
+        const backoff = stale ? 0 : Math.min(12000, 500 * 2 ** Math.min(failures++, 5));
+        if (backoff) await delay(backoff, undefined, { signal }).catch(() => {});
+      }
+    }
+  }
+}

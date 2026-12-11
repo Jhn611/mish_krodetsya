@@ -73,7 +73,10 @@ export function evacuationGoal(c,m,start) {
         length+1+open.remaining*1.5+speed*(cautious ? 5 : 3) >= knownLength)) continue;
     // The field estimates distance along corridors. In fog, inspect a nearby
     // junction first: a cheap Manhattan gain far along the ring is misleading.
-    let cost=length + (open && !probe ? open.remaining+1 : remaining)*1.35;
+    // A judge/captain-confirmed destination deserves a stronger heading than a
+    // centre inferred from partial geometry. Still charge the entire approach.
+    const weight=exit && !knownRoute ? 2.7 : 1.35;
+    let cost=length + (open && !probe ? open.remaining+1 : remaining)*weight;
     cost += Math.min(n.stops,4)*speed*0.6;
     if (!probe && open.remaining>remaining) cost+=speed;
     if (probe && remaining <= speed) cost-=speed*2;

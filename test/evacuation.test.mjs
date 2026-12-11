@@ -64,3 +64,31 @@ test('three separated peripheral starts estimate the centre without knowing the 
   assert.equal(spawnCenter([[1000,-600],[1100,-500]]),null);
   assert.equal(spawnCenter([[0,0],[30,1],[60,0]]),null);
 });
+
+test('a returning mouse picks a pile only when it can arrive on the same turn', () => {
+  const cells=Array.from({length:10},(_,i)=>[i,0]);
+  const own={...mouse,position:cells[0],pocket:{coins:2}};
+  const arena={roundId:'pickup',turnNo:3,cells,mice:[own],coins:[[2,0,3],[4,0,2]]};
+  const p=createPlanner();
+  for (const mode of ['evacuate','cautious']) {
+    const result=p.plan(arena,{mode,exit:cells[9]});
+    assert.deepEqual(result.command.mice[0].path,cells.slice(1,5));
+    assert.equal(result.decisions[0].role,'evacuate');
+  }
+  const lateOnly=createPlanner().plan({...arena,coins:[[2,0,3]]},{mode:'evacuate',exit:cells[9]});
+  assert.deepEqual(lateOnly.command.mice[0].path,cells.slice(1,6));
+  const full=createPlanner().plan({...arena,mice:[{...own,pocket:{coins:5}}]},{exit:cells[9]});
+  assert.deepEqual(full.command.mice[0].path,cells.slice(1,6));
+});
+
+test('cautious collection prefers a safer pile outside a ready enemy approach', () => {
+  const cells=Array.from({length:9},(_,i)=>[i,0]);
+  cells.push([2,1],[2,2]);
+  const enemy={id:'rival',position:[8,0],hp:100,facing:'left',dashCooldown:0};
+  const own={...mouse,position:[2,0],pocket:{coins:0}};
+  const arena={roundId:'threat',turnNo:1,cells,mice:[own],enemy:[enemy],coins:[[4,0,2],[2,2,1]]};
+  const pick=(mode,obs=arena)=>createPlanner().plan(obs,{mode}).decisions[0].target;
+  assert.deepEqual(pick('balanced'),[4,0]);
+  assert.deepEqual(pick('cautious'),[2,2]);
+  assert.deepEqual(pick('cautious',{...arena,enemy:[{...enemy,dashCooldown:3}]}),[4,0]);
+});

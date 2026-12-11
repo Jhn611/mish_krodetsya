@@ -341,6 +341,27 @@ function shieldFacing(mouse, enemies) {
   return null;
 }
 
+// Passing over a pile does not collect it. A shorter first leg sometimes still
+// reaches the same exit on the same future turn because the last leg was short.
+function collectOnReturn(path,goal,mouse,c) {
+  const speed=mouse.speed || 5, length=c.search.dist[goal.id];
+  const spare=(gear(mouse,'belt') ? 7 : 5)-coinCount(mouse);
+  if (length <= speed || spare <= 0) return;
+  const remainingTurns=Math.ceil((length-path.length)/speed);
+  let bestStop=path.length, bestGain=0;
+  for (let i=path.length-1;i>=0;i--) {
+    if (Math.ceil((length-i-1)/speed)>remainingTurns) break;
+    const cell=c.atlas.points.get(key(path[i]));
+    const gain=Math.min(spare,cell.goods?.coins || 0);
+    if (gain>bestGain && !c.claimed.has(cell.i) && !c.blocked.has(key(cell.pos)) &&
+        !(c.mode==='cautious' && !mouse.immunityTurns && !gear(mouse,'armor') && c.enemyApproach.has(key(cell.pos)))) {
+      bestStop=i+1;
+      bestGain=gain;
+    }
+  }
+  path.length=bestStop;
+}
+
 function returnPolicy(c,m,start) {
   const {exit,field,mode,stepsLeft,squadSize,instruction}=c;
   const coins = coinCount(m), cap = gear(m,'belt') ? 7 : 5, speed = m.speed || 5;
@@ -394,11 +415,12 @@ function goalForMouse(c, m, start) {
     const detour = exit ? Math.max(0, length + onward - homeDistance)/speed : 0;
     if (n.goods && !claimed.has(id) && !forced && !c.blocked.has(key(n.pos))) {
       const freshness = 1 / (1 + Math.max(0, atlas.observedTurn - n.goods.turn-1)*0.12);
+      const threatened = c.mode==='cautious' && !m.immunityTurns && !gear(m,'armor') && c.enemyApproach.has(key(n.pos));
       for (const type of GOODS) {
         if (!n.goods[type]) continue;
         const gain = lootUtility(type,n.goods[type],m,greedy);
         if (!gain) continue;
-        const cost = greedy ? 1+length : 1+turns*0.63 + length*0.04 + detour*(coins ? 0.8 : 0.35);
+        const cost = greedy ? 1+length : 1+turns*0.63 + length*0.04 + detour*(coins ? 0.8 : 0.35) + (threatened ? 6 : 0);
         consider(id, gain*freshness/cost, 'collect', reasons[type]);
       }
     }
@@ -448,6 +470,17 @@ export function createPlanner() {
       const hazards = new Set(ballIds);
       for (const node of atlas.trapNodes || []) if (node.activeFrom <= arena.turnNo) hazards.add(node.i);
       const blocked = new Set([...enemies, ...mice].filter(m=>valid(m.position)).map(m=>key(m.position)));
+      const enemyApproach = new Set();
+      for (const e of enemies) {
+        const direction=HEADS.indexOf(e.facing);
+        if (direction < 0 || !valid(e.position) || e.dashCooldown > 1) continue;
+        let p=e.position;
+        for (let i=0;i<4;i++) {
+          p=adjacent(p,direction);
+          if (atlas.wallSet.has(key(p))) break;
+          enemyApproach.add(key(p));
+        }
+      }
       const claimed = new Set(), pois = [];
       const tactics = createTactics(arena,options,mice,atlas);
       const scouts = atlas.scouts;
@@ -463,7 +496,7 @@ export function createPlanner() {
       } else scouts.clear();
       const search = new Search(atlas);
       const stepsLeft = Math.max(0,(options.turnLimit ?? 900)-arena.turnNo+1);
-      const shared = {atlas, exit, midpoint, field, search, claimed, pois, blocked, stepsLeft, squadSize:mice.length, scouts,tactics};
+      const shared = {atlas, exit, midpoint, field, search, claimed, pois, blocked, enemyApproach, stepsLeft, squadSize:mice.length, scouts,tactics};
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
@@ -530,6 +563,9 @@ export function createPlanner() {
             if (goal) {
               target = atlas.nodes[goal.id].pos;
               path = search.path(goal.id,m.speed || 5);
+              if (goal.role==='evacuate' && exit && manhattan(target,exit)===0 && mode!=='greedy') {
+                collectOnReturn(path,goal,m,context);
+              }
               // Pickup is only on the final square. A free stop on our route can bank extra loot.
               if (mode !== 'greedy' && goal.role === 'collect' && search.dist[goal.id] > (m.speed || 5)) {
                 for (let i = path.length-1; i >= Math.floor(path.length/2); i--) {

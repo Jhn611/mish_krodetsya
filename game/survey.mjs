@@ -39,7 +39,7 @@ function reserveSegment(nodes,start) {
 
 export class Survey {
   assignments=new Map();
-  losses=new Map();
+  trapHits=new Map();
   passages=new Map();
   deferred=new Map();
   begin(atlas,mice,squad,rings) {
@@ -60,7 +60,7 @@ export class Survey {
         this.assignments.delete(owner);
       } else this.reserved.set(owner,reserveSegment(atlas.nodes,n.i));
     }
-    for (const [k,v] of this.losses) if (atlas.observedTurn-v.turn>40) this.losses.delete(k);
+    for (const [k,v] of this.trapHits) if (atlas.observedTurn-v.turn>40) this.trapHits.delete(k);
     if (!rings || (this.center && taxi(this.center,rings.center)>5)) this.passages.clear();
     this.center=rings?.center;
     if (rings) for (const m of squad) {
@@ -72,17 +72,21 @@ export class Survey {
     }
     for (const [k,v] of this.passages) if (atlas.observedTurn-v.turn>70) this.passages.delete(k);
   }
-  recordLosses(arena) {
-    for (const m of arena.moves || []) if (m.alive===false && Array.isArray(m.position)) {
+  recordTrapHits(arena) {
+    for (const m of arena.moves || []) {
       const event=(arena.trapEvents || []).find(e=>e.mouseId===m.mouseId && ['hatch','ball'].includes(e.type));
-      if (m.reason!=='trap' && !event) continue;
-      const k=key(m.position), previous=this.losses.get(k);
-      this.losses.set(k,{pos:m.position,turn:arena.turnNo,type:event?.type,
+      // The jury can report a nonfatal hit only in moves, without a trap type.
+      // Its location matters to the whole squad before the first fatal return.
+      if (m.reason!=='trap' && !(m.alive===false && event)) continue;
+      const pos=event?.position || m.position;
+      if (!Array.isArray(pos) || !Number.isSafeInteger(pos[0]) || !Number.isSafeInteger(pos[1])) continue;
+      const k=key(pos), previous=this.trapHits.get(k);
+      this.trapHits.set(k,{pos,turn:arena.turnNo,type:event?.type,
         count:1+(previous && arena.turnNo-previous.turn<=40 ? previous.count : 0)});
     }
   }
-  forbidRecentLosses(forbidden,atlas) {
-    for (const [k,v] of this.losses) {
+  forbidRecentHits(forbidden,atlas) {
+    for (const [k,v] of this.trapHits) {
       const age=atlas.observedTurn-v.turn;
       if (v.type==='hatch' && age<5) continue; // its observed trigger buys five full safe turns
       const avoidFor=v.type==='ball' ? 3 : Math.min(22,7+4*v.count);
@@ -96,7 +100,7 @@ export class Survey {
     for (const [owner,group] of this.reserved) if (owner!==mouse.id) cost+=group.get(node.i)||0;
     for (const region of this.deferred.values()) cost+=region.cells.get(node.i)||0;
     if (this.assignments.get(mouse.id)?.id===node.i) cost-=2;
-    for (const v of this.losses.values()) {
+    for (const v of this.trapHits.values()) {
       const d=taxi(v.pos,node.pos);
       if (d<=4) cost+=(5-d)*Math.min(2,v.count)*(1-(this.atlas.observedTurn-v.turn)/41);
     }

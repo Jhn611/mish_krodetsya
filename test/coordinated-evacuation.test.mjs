@@ -70,6 +70,20 @@ test('an escape scout can take protective gear within one move, while an already
   assert.deepEqual(home.command.mice[0].path.at(-1),[4,0]);
 });
 
+test('a surviving trap hit without a trap event warns other scouts and the wounded mouse on its return', () => {
+  const cells=Array.from({length:6},(_,x)=>[[x,0],[x,1]]).flat();
+  const walls=border(cells), hit=[2,0], exit=[5,0];
+  const planner=createPlanner(), options={command:'escape',exit};
+  const observation={roundId:'wounded',cells,walls,trapEvents:[]};
+  planner.plan({...observation,turnNo:341,mice:[mouse('scout',hit,{hp:50})],
+    moves:[{action:'move',mouseId:'scout',alive:true,reason:'trap',position:hit}]},options);
+  for (const [turnNo,id] of [[342,'peer'],[345,'scout']]) {
+    const plan=planner.plan({...observation,turnNo,mice:[mouse(id,[0,0],{hp:50})]},options);
+    const path=plan.command.mice[0].path;
+    assert.ok(path?.length && !path.some(p=>String(p)===String(hit)),JSON.stringify(path));
+  }
+});
+
 test('a connected passage reached by a teammate guides a distant mouse even after the scout leaves', () => {
   const cells=Array.from({length:26},(_,i)=>[100+i,80]);
   const known={cells,walls:[],spawnSites:[[130,80],[80,130],[30,80]]};

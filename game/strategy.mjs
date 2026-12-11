@@ -98,7 +98,7 @@ class Atlas {
   observe(a) {
     const t = a.turnNo;
     if (t === this.observedTurn) return;
-    this.survey.recordLosses(a);
+    this.survey.recordTrapHits(a);
     const mice = a.mice || [];
     const present = new Set(mice.map(m => m.id));
     for (const [cell,until] of this.failedProbes) if (until<t) this.failedProbes.delete(cell);
@@ -574,7 +574,7 @@ export function createPlanner(checkpoint) {
           reason = 'Встретить возможный удар спереди за 20 HP';
         } else {
           const forbidden = new Set((mode !== 'greedy' && !gear(m,'cap')) ? hazards : []);
-          if (!gear(m,'cap')) context.survey?.forbidRecentLosses(forbidden,atlas);
+          if (!gear(m,'cap')) context.survey?.forbidRecentHits(forbidden,atlas);
           const collision = atlas.collisions.get(m.id);
           if (collision?.until >= arena.turnNo) forbidden.add(atlas.points.get(collision.at)?.i);
           context.forbidden=forbidden;
@@ -586,7 +586,7 @@ export function createPlanner(checkpoint) {
               if (!ballIds.has(node.i) && (node.trap === 'teleport' || m.hp > 50)) fallback.delete(node.i);
             }
             if (collision?.until >= arena.turnNo) fallback.add(atlas.points.get(collision.at)?.i);
-            if (!gear(m,'cap')) context.survey?.forbidRecentLosses(fallback,atlas);
+            if (!gear(m,'cap')) context.survey?.forbidRecentHits(fallback,atlas);
             if (fallback.size === forbidden.size) return false;
             search.run(m.position,fallback,atlas.spawns.has(origin),room);
             return true;

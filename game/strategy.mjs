@@ -26,6 +26,7 @@ class Atlas {
   previous = new Map();
   histories = new Map();
   collisions = new Map();
+  failedProbes = new Map();
   scouts = new Set();
   estimatedScore = 0;
   lastBank = 0;
@@ -75,6 +76,7 @@ class Atlas {
     if (t === this.observedTurn) return;
     const mice = a.mice || [];
     const present = new Set(mice.map(m => m.id));
+    for (const [cell,until] of this.failedProbes) if (until<t) this.failedProbes.delete(cell);
     if (mice.length >= 3 && !this.histories.size && mice.every(m => m.hp === 100 && !m.immunityTurns &&
         m.facing === 'up' && !coinCount(m) && !cheeseCount(m) && !Object.values(m.equipment || {}).some(Boolean) &&
         manhattan(m.position,mice[0].position) <= 9)) {
@@ -98,6 +100,7 @@ class Atlas {
         }
       }
       if (!last || last.turn !== t-1) continue;
+      if (last.probe && result.steps === 0) this.failedProbes.set(key(last.probe),t+3);
       const stopped = last.cmd.path?.[result.steps];
       if (valid(stopped) && ['wall','border'].includes(result.reason)) this.wall(stopped);
       if (valid(stopped) && result.reason === 'spawn') this.spawns.add(key(stopped));
@@ -217,12 +220,12 @@ function ballCells(a, atlas) {
 // Flood through known corridors. A bounded local search keeps a large official arena practical.
 // All arrays are indexed by stable cell ids, and shared for the ten searches in a turn.
 class Search {
-  constructor(atlas) {
+  constructor(atlas,limit=6000) {
     this.atlas = atlas;
     this.dist = new Int32Array(atlas.nodes.length);
     this.parent = new Int32Array(atlas.nodes.length);
     this.mark = new Int16Array(atlas.nodes.length);
-    this.queue = new Int32Array(Math.min(6000, atlas.nodes.length));
+    this.queue = new Int32Array(Math.min(limit, atlas.nodes.length));
     this.stamp = 0;
   }
   run(start, forbidden, spawning) {
@@ -498,9 +501,11 @@ export function createPlanner() {
           scouts.add(m.id);
         }
       } else scouts.clear();
-      const search = new Search(atlas);
+      const localSearch = new Search(atlas);
+      const waypointSearch = atlas.nodes.length>6000 && mice.some(m=>tactics.forMouse(m).waypoint) ?
+        new Search(atlas,atlas.nodes.length) : localSearch;
       const stepsLeft = Math.max(0,(options.turnLimit ?? 900)-arena.turnNo+1);
-      const shared = {atlas, exit, midpoint, field, search, claimed, pois, blocked, enemyApproach, stepsLeft, squadSize:mice.length, scouts,tactics};
+      const shared = {atlas, exit, midpoint, field, claimed, pois, blocked, enemyApproach, stepsLeft, squadSize:mice.length, scouts,tactics};
       const command = {roundId:arena.roundId,turnNo:arena.turnNo,mice:[]};
       const decisions = [];
       const tailStalled = atlas.shouldRecall(mice,exit,field,stepsLeft);
@@ -508,11 +513,14 @@ export function createPlanner() {
       if (recall) command.recall = true;
       for (const m of tactics.ordered) {
         const origin = key(m.position), start = atlas.points.get(origin);
-        const context = {...shared,...tactics.forMouse(m)};
+        const order = tactics.forMouse(m);
+        const search = order.waypoint ? waypointSearch : localSearch;
+        const context = {...shared,...order,search};
         Object.assign(context,returnPolicy(context,m,start));
         const {mode,waypoint,instruction,homeAllowed,forced} = context;
         blocked.delete(origin);
         let cmd = {id:m.id}, path = [], target = null, role = 'wait', reason = 'Уступить занятую клетку', shortcut = false;
+        let probe = null;
         const enemyNear = enemies.some(e => valid(e.position) && manhattan(m.position,e.position) <= 7 && !(e.dashCooldown > 0));
         const guard = mode !== 'greedy' && shieldFacing(m,enemies);
         const manual = tactics.manual(m,atlas,blocked);
@@ -565,8 +573,9 @@ export function createPlanner() {
             // exit is first observed. Standing and turning cannot reveal a different corridor.
             if (!goal && !relaxed && relaxTraps()) goal = goalForMouse(context,m,start);
             if (goal) {
-              target = atlas.nodes[goal.id].pos;
-              path = search.path(goal.id,m.speed || 5);
+              target = goal.probe || atlas.nodes[goal.id].pos;
+              probe = goal.probe;
+              path = probe ? [probe] : search.path(goal.id,m.speed || 5);
               if (goal.role==='evacuate' && exit && manhattan(target,exit)===0 && mode!=='greedy') {
                 collectOnReturn(path,goal,m,context);
               }
@@ -604,7 +613,7 @@ export function createPlanner() {
         if (endId !== undefined) claimed.add(endId);
         tactics.remember(m,path);
         command.mice.push(cmd);
-        atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m),shortcut});
+        atlas.previous.set(m.id,{cmd,turn:arena.turnNo,coins:coinCount(m),shortcut,probe});
         decisions.push({id:m.id,role,reason,target,path});
       }
       for (const id of atlas.previous.keys()) if (!atlas.histories.has(id)) atlas.previous.delete(id);

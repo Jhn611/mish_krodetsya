@@ -7,6 +7,7 @@ const coins = mouse => mouse.pocket?.coins || 0;
 const modes = new Set(['balanced','greedy','cautious','evacuate','escort']);
 const instructions = new Set(['auto','coins','escape','split','fight','explore','gather']);
 const directions = ['up','right','down','left'];
+const steps = [[0,-1],[1,0],[0,1],[-1,0]];
 const ownEntry = (object,id) => object && Object.hasOwn(object,id) ? object[id] : undefined;
 
 // Use graph distance within a few cells of the destination. Mice on opposite
@@ -28,6 +29,60 @@ function vicinity(atlas,destination,limit=4,reverseSpawns=false) {
     }
   }
   return radii;
+}
+
+function waypointGoal(c,mouse,start,destination) {
+  const {atlas,search,blocked}=c;
+  const marker=pointKey(destination), tile=atlas.points.get(marker);
+  const wall=atlas.wallSet.has(marker);
+  const occupied=blocked.has(marker) || (c.exit && !c.homeAllowed && !distance(c.exit,destination));
+  if (tile && !occupied && search.has(tile.i)) {
+    return {id:tile.i,role:'rally',reason:tile.i===start.i ? 'Мышь у отметки капитана' : 'Кратчайший разведанный маршрут к отметке'};
+  }
+  // A wall cannot be entered. A team marker occupied by another mouse still
+  // gathers the squad on adjacent cells, in walking-distance order.
+  if (wall || occupied) {
+    let neighbor=null;
+    for (const [dx,dy] of steps) {
+      const k=pointKey([destination[0]+dx,destination[1]+dy]);
+      const n=atlas.points.get(k);
+      if (!n || !search.has(n.i) || blocked.has(k) || (!c.homeAllowed && c.exit && !distance(n.pos,c.exit))) continue;
+      if (!neighbor || search.dist[n.i]<search.dist[neighbor.i]) neighbor=n;
+    }
+    if (neighbor) return {id:neighbor.i,role:'rally',reason:wall ? 'В точке стена · подойти к ближайшей доступной стороне' :
+      'Отметка занята · подойти к ближайшей свободной клетке'};
+    if (occupied && tile && search.has(tile.i) && !wall) {
+      return approach(c,start,destination,'rally','Собраться у занятой отметки');
+    }
+  }
+  // For a missing connection only the known part has an exact distance. Try
+  // the reachable opening with the lowest optimistic total. Re-rank every
+  // turn; a newly seen wall or corridor changes this choice immediately.
+  let best=null, bestCost=Infinity, bestRemaining=Infinity;
+  for (let j=0;j<search.length;j++) {
+    const id=search.queue[j], node=atlas.nodes[id];
+    if (!node.unknown || blocked.has(pointKey(node.pos)) || (!c.homeAllowed && c.exit && !distance(node.pos,c.exit))) continue;
+    for (let d=0;d<steps.length;d++) {
+      if (node.near[d]>=0) continue;
+      const next=[node.pos[0]+steps[d][0],node.pos[1]+steps[d][1]], k=pointKey(next);
+      if (!point(next) || atlas.wallSet.has(k) || atlas.spawns.has(k) || blocked.has(k) ||
+          atlas.failedProbes.get(k)>=atlas.observedTurn || (!c.homeAllowed && c.exit && !distance(next,c.exit))) continue;
+      const remaining=distance(next,destination);
+      const cost=search.dist[id] + 1 + remaining + Math.min(4,node.stops)*0.1;
+      if (cost>bestCost || (cost===bestCost && remaining>=bestRemaining)) continue;
+      bestCost=cost;
+      bestRemaining=remaining;
+      best={id,role:'rally',reason:'Разведать недостающий участок маршрута к отметке'};
+      if (id===start.i) {
+        if (mouse.facing===directions[d] || (node.looked & (1<<d))) {
+          best.probe=next;
+          best.reason='Проверить один неизвестный шаг к отметке';
+        } else best.facing=directions[d];
+      }
+    }
+  }
+  return best || {id:start.i,role:'rally',reason:wall ? 'В точке стена · доступной стороны пока не видно' :
+    'Подход к отметке закрыт · перепроверить после нового наблюдения'};
 }
 
 // Rank reachable squares beside the leader/marker first. When the connection
@@ -227,7 +282,7 @@ export function createTactics(arena,options,mice=arena.mice || [],atlas) {
     goal(c,mouse,start) {
       if (c.forced) return null;
       const o = orders.get(mouse.id);
-      if (o.waypoint) return approach(c,start,o.waypoint,'rally','Двигаться к отметке капитана');
+      if (o.waypoint) return waypointGoal(c,mouse,start,o.waypoint);
       const carrier = guards.get(mouse.id);
       if (carrier) return approach(c,start,endpoint(carrier),'escort',`Прикрывать мышь ${carrier.id} с монетами`);
       if (o.instruction === 'gather' && rendezvous) return mouse === rendezvous ?

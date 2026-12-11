@@ -24,6 +24,54 @@ test('team waypoint gathers all available mice; a personal waypoint overrides it
   assert.deepEqual(end(r,c),[12,1]);
 });
 
+test('a personal marker on a known cell takes the shortest safe path even when a long detour is needed', () => {
+  const own=mouse('scout',0,0), marker=[4,0], cells=[];
+  for (let y=0;y<=24;y++) cells.push([0,y],[4,y]);
+  for (let x=1;x<4;x++) cells.push([x,0],[x,24]);
+  const p=createPlanner(), opts={mouseOrders:{scout:{waypoint:marker}}};
+  p.plan(arena([own],{cells,walls:[],turnNo:1,trapEvents:[{type:'hatch',position:[1,0]}]}),opts);
+  const r=p.plan(arena([own],{cells,walls:[],turnNo:7}),opts);
+  assert.deepEqual(decision(r,'scout').target,marker);
+  assert.deepEqual(command(r,'scout').path,[[0,1],[0,2],[0,3],[0,4],[0,5]]);
+});
+
+test('a team marker in fog uses a local frontier, then replans around a revealed wall', () => {
+  const own=mouse('scout',0,0), marker=[4,0], p=createPlanner(), opts={waypoint:marker};
+  const start=arena([own],{cells:[[0,0],[1,0],marker],walls:[[0,-1],[0,1],[-1,0],[1,-1]],turnNo:1});
+  assert.deepEqual(command(p.plan(start,opts),'scout').path,[[1,0]]);
+  const next=arena([{...own,position:[1,0]}],{turnNo:2,
+    cells:[[1,1],[2,1],[3,1],[4,1],marker],walls:[[2,0]]});
+  const r=p.plan(next,opts);
+  assert.deepEqual(command(r,'scout').path,[[1,1],[2,1],[3,1],[4,1],[4,0]]);
+  assert.deepEqual(decision(r,'scout').target,marker);
+});
+
+test('a blind marker probe only moves one tile, backs off after failure, and can retry', () => {
+  const own=mouse('scout',0,0), p=createPlanner(), opts={waypoint:[3000,-1500]};
+  const a=arena([own],{turnNo:1,cells:[[0,0]],walls:[[-1,0],[0,1],[0,-1]]});
+  assert.deepEqual(command(p.plan(a,opts),'scout').path,[[1,0]]);
+  const stalled=p.plan({...a,turnNo:2,moves:[{mouseId:'scout',action:'move',steps:0,reason:'collision'}]},opts);
+  assert.deepEqual(command(stalled,'scout'),{id:'scout'});
+  assert.match(decision(stalled,'scout').reason,/закрыт/);
+  assert.deepEqual(command(p.plan({...a,turnNo:6},opts),'scout').path,[[1,0]]);
+});
+
+test('a marker on a known wall stops at the closest accessible side and explains why', () => {
+  const own=mouse('scout',0,0), marker=[3,0];
+  const r=createPlanner().plan(arena([own],{cells:[[0,0],[1,0],[2,0]],walls:[marker]}),{waypoint:marker});
+  assert.deepEqual(command(r,'scout').path,[[1,0],[2,0]]);
+  assert.match(decision(r,'scout').reason,/стена/);
+});
+
+test('a known marker can lie outside the normal autonomous search window', () => {
+  const own=mouse('scout',0,0);
+  const corridor=Array.from({length:6200},(_,x)=>[x,0]);
+  const marker=corridor.at(-1);
+  const r=createPlanner().plan(arena([own],{cells:corridor,walls:[]}),{waypoint:marker});
+  assert.deepEqual(decision(r,'scout').target,marker);
+  assert.deepEqual(command(r,'scout').path,corridor.slice(1,6));
+});
+
 test('manual step reserves a destination before the team, then holds until automatic control resumes', () => {
   const p=createPlanner(), a=mouse('a',1,1), b=mouse('b',4,1);
   const opts={waypoint:[2,1],mouseOrders:{a:{manual:true}}};

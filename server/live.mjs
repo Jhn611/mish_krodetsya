@@ -2,6 +2,7 @@ import { request as httpsRequest } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { updateRoster } from './roster.mjs';
 import { checkStep, personalOptions } from './orders.mjs';
+import { ManualHolds } from './manual-holds.mjs';
 import { estimateRings } from '../game/rings.mjs';
 
 const origins = new Map([
@@ -143,7 +144,7 @@ export class LiveSession {
     checkCredentials(environment, token);
     if (this.#info) this.#finishInfo(this.#info, new Error('Запуск автопилота прервал диагностический запрос.'));
     this.#resumeMap = surveyedMap(this.snapshot()) || this.#resumeMap;
-    const run = { environment, token, controller: new AbortController(), planner: null, recall: null, journal: null };
+    const run = { environment, token, controller: new AbortController(), planner: null, recall: null, journal: null, holds: new ManualHolds() };
     const state = { ...blankState(), running: true, phase: 'connecting', environment, options: { ...options } };
     this.#state = state;
     this.#lastKnown = null;
@@ -187,22 +188,40 @@ export class LiveSession {
     for (const key of Object.keys(order)) if (order[key] == null || order[key] === false) delete order[key];
     if (Object.keys(order).length) orders.set(mouseId, order);
     else orders.delete(mouseId);
-    if (!order.manual) delete this.#state.pendingSteps[mouseId];
+    if (!order.manual) {
+      delete this.#state.pendingSteps[mouseId];
+      this.#run.holds.forget(mouseId);
+    }
     return this.updateOptions({ mouseOrders: Object.fromEntries(orders) });
   }
 
-  queueStep(body) {
+  #checkManual(body) {
     const arena = this.#checkMouse(body);
     if (this.#state.phase !== 'playing' || clock() >= this.#run.stepExpiresAt)
       throw new Error('Нет свежего хода от жюри. Дождитесь обновления арены и повторите шаг.');
-    const { mouseId, delta } = body;
-    checkStep(delta);
+    const { mouseId } = body;
     if (!Object.hasOwn(this.#state.options.mouseOrders || {}, mouseId) || !this.#state.options.mouseOrders[mouseId].manual)
       throw new Error('Сначала включите ручное управление мышью.');
+    return arena;
+  }
+
+  queueStep(body) {
+    const arena = this.#checkManual(body);
+    const { mouseId, delta } = body;
+    checkStep(delta);
+    if (!this.#run.holds.acceptTap(body)) return this.snapshot();
     const step = { delta, turnNo: arena.turnNo + 1 };
     this.#state.pendingSteps = { ...this.#state.pendingSteps, [mouseId]: step };
     this.#record(this.#run, 'manual.queue', { mouseId, ...step, targetTurn: step.turnNo, turnNo: arena.turnNo });
     return this.snapshot();
+  }
+
+  updateHold(body) {
+    const arena = body.delta === null ? this.#state.arena : this.#checkManual(body);
+    const changed = this.#run?.holds.update(body, arena?.turnNo, clock());
+    if (changed && !body.renew) this.#record(this.#run, body.delta === null ? 'manual.release' : 'manual.hold',
+      { mouseId: body.mouseId, delta: body.delta });
+    return { ok: true };
   }
 
   requestRecall() {
@@ -414,6 +433,7 @@ export class LiveSession {
         if (newMap) {
           if (old) {
             this.#state.pendingSteps = {};
+            run.holds.clear();
             const clear = { waypoint: null, exit: null };
             if (this.#state.options.mouseOrders) clear.mouseOrders = {};
             this.updateOptions(clear);
@@ -423,15 +443,16 @@ export class LiveSession {
         const active = new Set(livingMice(arena).map(m => m.id));
         if (fresh && this.#state.options.mouseOrders) {
           const orders = Object.entries(this.#state.options.mouseOrders);
+          for (const [id] of orders) if (!active.has(id)) run.holds.forget(id);
           if (orders.some(([id]) => !active.has(id)))
             this.updateOptions({ mouseOrders: Object.fromEntries(orders.filter(([id]) => active.has(id))) });
         }
-        const manualSteps = Object.create(null);
+        const singleSteps = Object.create(null);
         for (const [id, step] of Object.entries(this.#state.pendingSteps)) {
           if (!active.has(id) || step.turnNo < arena.turnNo) {
             this.#record(run, 'manual.expired', { mouseId: id, targetTurn: step.turnNo });
             delete this.#state.pendingSteps[id];
-          } else if (step.turnNo === arena.turnNo) manualSteps[id] = step.delta;
+          } else if (step.turnNo === arena.turnNo) singleSteps[id] = step.delta;
         }
         this.#state.phase = 'playing';
         const key = JSON.stringify([this.#state.environment, arena.roundId, arena.turnNo]);
@@ -439,7 +460,11 @@ export class LiveSession {
         if (key !== this.#lastAttempt) {
           // Plan during the mandatory GET/POST gap. The next plan picks up operator edits.
           operation = 'plan';
-          const plan = run.planner.plan(arena, { ...this.#state.options, manualSteps });
+          const held = run.holds.steps(arena, clock());
+          const makePlan = directions => run.planner.plan(arena, {
+            ...this.#state.options, manualSteps: { ...directions, ...singleSteps },
+          });
+          const plan = makePlan(held);
           const command = plan?.command;
           if (command?.roundId !== arena.roundId || command.turnNo !== arena.turnNo || !Array.isArray(command.mice)) {
             throw new Error('Планировщик вернул команду для другой арены или хода.');
@@ -447,6 +472,12 @@ export class LiveSession {
           this.#state.plan = run.recall ? captainRecall(arena, plan) : plan;
           const slotAvailable = deadline === null || this.#nextRequestAt < deadline;
           if (slotAvailable) await this.#slot(signal);
+          // A release during the GET/POST gap changes endpoint reservations for the whole group.
+          if (!run.recall && Object.keys(held).length) {
+            const current = run.holds.steps(arena, clock());
+            if (Object.keys(held).some(id => !singleSteps[id] && held[id] !== current[id]))
+              this.#state.plan = makePlan(current);
+          }
           // The captain can replace a plan with a recall during the rate limit gap.
           const { command: batch, decisions } = this.#state.plan;
           const activeBatch = hasAction(batch);
@@ -462,7 +493,7 @@ export class LiveSession {
               run.recall.sentTurn = arena.turnNo;
               this.#log('info', 'Отправлен отзыв по команде капитана.');
             }
-            for (const id of Object.keys(manualSteps)) {
+            for (const id of Object.keys(singleSteps)) {
               if (this.#state.pendingSteps[id]?.turnNo === arena.turnNo) delete this.#state.pendingSteps[id];
             }
             this.#record(run, activeBatch ? 'move.send' : 'move.idle', { command: batch, decisions: decisions ?? [] });
@@ -496,6 +527,7 @@ export class LiveSession {
           return;
         }
         this.#state.phase = 'retrying';
+        run.holds.clear();
         // A stale move requires a fresh arena immediately. The limiter still applies.
         const stale = operation === 'move' && err.status === 400;
         const backoff = stale ? 0 : Math.min(12000, 500 * 2 ** Math.min(failures++, 5));

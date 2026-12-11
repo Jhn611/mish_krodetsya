@@ -94,6 +94,7 @@ const server = http.createServer(async (req, res) => {
       else if (route === '/control/options') live.updateOptions(teamOptions(body));
       else if (route === '/control/mouse') live.updateMouse(body);
       else if (route === '/control/manual') live.queueStep(body);
+      else if (route === '/control/manual-hold') return reply(res, 200, live.updateHold(body));
       else return reply(res, 404, { error: 'Маршрут не найден.' });
       return reply(res, 200, controlState());
     }

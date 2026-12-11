@@ -1,5 +1,6 @@
 import { request as httpsRequest } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
+import { updateRoster } from './roster.mjs';
 
 const origins = new Map([
   ['test', 'https://games-test.datsteam.dev'],
@@ -90,7 +91,7 @@ function captainRecall(arena, plan) {
 
 function blankState() {
   return {
-    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null,
+    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null, roster: [],
     lastError: null, log: [], logFile: null, logError: null, requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
   };
 }
@@ -105,7 +106,8 @@ export class LiveSession {
   #nextRequestAt = 0;
   #lastAttempt = null;
 
-  constructor({ createPlanner, transport = sendRequest, journalFactory }) {
+  constructor({ createPlanner, transport = sendRequest, journalFactory, lastView }) {
+    if (lastView) this.#state = { ...blankState(), ...lastView };
     this.#createPlanner = createPlanner;
     this.#transport = transport;
     this.#journalFactory = journalFactory;
@@ -309,6 +311,7 @@ export class LiveSession {
         const fresh = old?.roundId !== arena.roundId || old?.turnNo !== arena.turnNo;
         this.#state.arena = arena;
         if (fresh) {
+          this.#state.roster = updateRoster(old?.roundId === arena.roundId ? this.#state.roster : [], arena);
           this.#state.plan = null;
           if (old?.roundId === arena.roundId && arena.turnNo > old.turnNo + 1) {
             this.#record(run, 'turn.gap', { first: old.turnNo + 1, last: arena.turnNo - 1 });

@@ -5,9 +5,13 @@ import { createPlanner } from './game/strategy.mjs';
 import { LiveSession } from './server/live.mjs';
 import { createJournal } from './server/journal.mjs';
 import { createSimulationJournalReceiver } from './server/simulation-journal.mjs';
+import { lastArena } from './server/last-arena.mjs';
 import { defaultTeamToken, resolveTeamToken } from './server/team-token.mjs';
 
-const live = new LiveSession({ createPlanner, journalFactory: createJournal });
+const lastView = await lastArena().catch(error => {
+  console.error('Не удалось прочитать снимок последней игры.', error.message);
+});
+const live = new LiveSession({ createPlanner, journalFactory: createJournal, lastView });
 const simulationLogs = createSimulationJournalReceiver(createJournal);
 const port = Number(process.env.PORT || 4173);
 const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);

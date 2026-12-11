@@ -6,6 +6,7 @@ import { LiveSession } from './server/live.mjs';
 import { createJournal } from './server/journal.mjs';
 import { createSimulationJournalReceiver } from './server/simulation-journal.mjs';
 import { lastArena } from './server/last-arena.mjs';
+import { teamOptions } from './server/orders.mjs';
 import { defaultTeamToken, resolveTeamToken } from './server/team-token.mjs';
 
 const lastView = await lastArena().catch(error => {
@@ -52,17 +53,6 @@ async function bodyOf(req, limit = 16384) {
   return body;
 }
 
-function optionsOf(body) {
-  const { mode = 'balanced', waypoint = null, exit = null, turnLimit = 900 } = body ?? {};
-  if (!['balanced', 'cautious', 'evacuate'].includes(mode)) throw new Error('Неизвестный профиль.');
-  for (const point of [waypoint, exit]) {
-    if (point !== null && !(Array.isArray(point) && point.length === 2 && point.every(Number.isSafeInteger)))
-      throw new Error('Проверьте координаты.');
-  }
-  if (!Number.isSafeInteger(turnLimit) || turnLimit < 1) throw new Error('Проверьте длительность раунда.');
-  return { mode, waypoint, exit, turnLimit };
-}
-
 const server = http.createServer(async (req, res) => {
   if (!hosts.has(req.headers.host)) return reply(res, 403, { error: 'Требуется локальный адрес.' });
   try {
@@ -97,11 +87,13 @@ const server = http.createServer(async (req, res) => {
         live.start({
           token: resolveTeamToken(body.token),
           environment: body.environment,
-          options: optionsOf(body.options),
+          options: teamOptions(body.options, true),
         });
       } else if (route === '/control/stop') live.stop();
       else if (route === '/control/recall') live.requestRecall();
-      else if (route === '/control/options') live.updateOptions(optionsOf(body));
+      else if (route === '/control/options') live.updateOptions(teamOptions(body));
+      else if (route === '/control/mouse') live.updateMouse(body);
+      else if (route === '/control/manual') live.queueStep(body);
       else return reply(res, 404, { error: 'Маршрут не найден.' });
       return reply(res, 200, controlState());
     }

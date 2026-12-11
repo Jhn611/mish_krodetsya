@@ -1,6 +1,7 @@
 import { request as httpsRequest } from 'node:https';
 import { setTimeout as delay } from 'node:timers/promises';
 import { updateRoster } from './roster.mjs';
+import { checkStep, personalOptions } from './orders.mjs';
 
 const origins = new Map([
   ['test', 'https://games-test.datsteam.dev'],
@@ -21,8 +22,8 @@ function errorText(error, token) {
   return (token ? text.replaceAll(token, '•••') : text).slice(0, 360);
 }
 
-function journalOptions({ mode, exit, waypoint, turnLimit }) {
-  return { mode, exit, waypoint, turnLimit };
+function journalOptions({ mode, command, exit, waypoint, turnLimit, formation, escort, mouseOrders }) {
+  return { mode, command, exit, waypoint, turnLimit, formation, escort, mouseOrders };
 }
 
 async function sendRequest(url, { token, body, signal }) {
@@ -91,7 +92,7 @@ function captainRecall(arena, plan) {
 
 function blankState() {
   return {
-    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null, roster: [],
+    running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null, roster: [], pendingSteps: {},
     lastError: null, log: [], logFile: null, logError: null, requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
   };
 }
@@ -145,6 +146,38 @@ export class LiveSession {
   updateOptions(options) {
     this.#state.options = { ...this.#state.options, ...options };
     this.#record(this.#run, 'options', { options: journalOptions(this.#state.options) });
+    return this.snapshot();
+  }
+
+  #checkMouse({ mouseId, roundId, turnNo }) {
+    const arena = this.#state.arena;
+    if (!this.#run || !arena || arena.roundId !== roundId || !Number.isInteger(turnNo) ||
+        turnNo > arena.turnNo || turnNo < arena.turnNo - 1 || !livingMice(arena).some(m => m.id === mouseId))
+      throw new Error('Состав или ход изменился. Выберите мышь на текущей арене.');
+    return arena;
+  }
+
+  updateMouse(body) {
+    this.#checkMouse(body);
+    const { mouseId } = body;
+    const orders = new Map(Object.entries(this.#state.options.mouseOrders || {}));
+    const order = { ...orders.get(mouseId), ...personalOptions(body) };
+    for (const key of Object.keys(order)) if (order[key] == null || order[key] === false) delete order[key];
+    if (Object.keys(order).length) orders.set(mouseId, order);
+    else orders.delete(mouseId);
+    if (!order.manual) delete this.#state.pendingSteps[mouseId];
+    return this.updateOptions({ mouseOrders: Object.fromEntries(orders) });
+  }
+
+  queueStep(body) {
+    const arena = this.#checkMouse(body);
+    const { mouseId, delta } = body;
+    checkStep(delta);
+    if (!Object.hasOwn(this.#state.options.mouseOrders || {}, mouseId) || !this.#state.options.mouseOrders[mouseId].manual)
+      throw new Error('Сначала включите ручное управление мышью.');
+    const step = { delta, turnNo: arena.turnNo + 1 };
+    this.#state.pendingSteps = { ...this.#state.pendingSteps, [mouseId]: step };
+    this.#record(this.#run, 'manual.queue', { mouseId, ...step, targetTurn: step.turnNo, turnNo: arena.turnNo });
     return this.snapshot();
   }
 
@@ -227,6 +260,7 @@ export class LiveSession {
     if (this.#run.recall && this.#run.recall.sentTurn === null) this.#state.plan = null;
     this.#run = null;
     this.#state.recallPending = false;
+    this.#state.pendingSteps = {};
     this.#state.running = false;
     this.#state.phase = phase;
   }
@@ -335,9 +369,25 @@ export class LiveSession {
         if (old?.roundId !== arena.roundId) {
           if (old) {
             run.planner = this.#createPlanner();
-            this.updateOptions({ waypoint: null, exit: null });
+            this.#state.pendingSteps = {};
+            const clear = { waypoint: null, exit: null };
+            if (this.#state.options.mouseOrders) clear.mouseOrders = {};
+            this.updateOptions(clear);
           }
           this.#log('info', 'Начался раунд ' + arena.roundId + '.');
+        }
+        const active = new Set(livingMice(arena).map(m => m.id));
+        if (fresh && this.#state.options.mouseOrders) {
+          const orders = Object.entries(this.#state.options.mouseOrders);
+          if (orders.some(([id]) => !active.has(id)))
+            this.updateOptions({ mouseOrders: Object.fromEntries(orders.filter(([id]) => active.has(id))) });
+        }
+        const manualSteps = Object.create(null);
+        for (const [id, step] of Object.entries(this.#state.pendingSteps)) {
+          if (!active.has(id) || step.turnNo < arena.turnNo) {
+            this.#record(run, 'manual.expired', { mouseId: id, targetTurn: step.turnNo });
+            delete this.#state.pendingSteps[id];
+          } else if (step.turnNo === arena.turnNo) manualSteps[id] = step.delta;
         }
         this.#state.phase = 'playing';
         const key = JSON.stringify([this.#state.environment, arena.roundId, arena.turnNo]);
@@ -345,7 +395,7 @@ export class LiveSession {
         if (key !== this.#lastAttempt && (deadline === null || this.#nextRequestAt < deadline)) {
           // Plan during the mandatory GET/POST gap. The next plan picks up operator edits.
           operation = 'plan';
-          const plan = run.planner.plan(arena, this.#state.options);
+          const plan = run.planner.plan(arena, { ...this.#state.options, manualSteps });
           const command = plan?.command;
           if (command?.roundId !== arena.roundId || command.turnNo !== arena.turnNo || !Array.isArray(command.mice)) {
             throw new Error('Планировщик вернул команду для другой арены или хода.');
@@ -365,6 +415,9 @@ export class LiveSession {
               this.#log('info', 'Отправлен отзыв по команде капитана.');
             }
             const { command: batch, decisions } = this.#state.plan;
+            for (const id of Object.keys(manualSteps)) {
+              if (this.#state.pendingSteps[id]?.turnNo === arena.turnNo) delete this.#state.pendingSteps[id];
+            }
             this.#record(run, 'move.send', { command: batch, decisions: decisions ?? [] });
             await this.#request(run, '/api/move', batch);
             this.#state.movesSent++;

@@ -3,8 +3,9 @@ import { readFile } from 'node:fs/promises';
 import { extname } from 'node:path';
 import { createPlanner } from './game/strategy.mjs';
 import { LiveSession } from './server/live.mjs';
+import { createJournal } from './server/journal.mjs';
 
-const live = new LiveSession({ createPlanner });
+const live = new LiveSession({ createPlanner, journalFactory: createJournal });
 const port = Number(process.env.PORT || 4173);
 const hosts = new Set([`localhost:${port}`, `127.0.0.1:${port}`]);
 const types = {

@@ -222,3 +222,80 @@ test('a stopped session discards unsent captain orders even if restarted on the 
   assert.equal(sent.length, 1);
   assert.equal(sent[0].recall, undefined);
 });
+
+test('live journal correlates observed outcomes, actual captain orders, rejected moves and missed turns', async t => {
+  const entries = [];
+  const posted = [];
+  let closed = false;
+  const token = 'journal-test-credential';
+  const outcomes = [{ mouseId: 'm', steps: 0, reason: 'collision' }];
+  const traps = [{ mouseId: 'm', type: 'hatch', position: [7, 5] }];
+  const turns = [4, 4, 6];
+  const session = new LiveSession({
+    createPlanner: freshPlanner,
+    journalFactory: ({ source, environment, secret }) => {
+      assert.equal(source, 'live');
+      assert.equal(environment, 'test');
+      assert.equal(secret, token);
+      return {
+        file: 'logs/live-example.jsonl',
+        write: (type, fields) => { assert.ok(!closed); entries.push({ type, ...fields }); },
+        close: () => { closed = true; },
+      };
+    },
+    transport: async (url, { body }) => {
+      if (url.endsWith('/arena')) {
+        const turnNo = turns.shift();
+        if (turnNo === undefined) return { status: 403, body: {} };
+        return { status: 200, body: {
+          roundId: 'r', turnNo, mice: [{ id: 'm', hp: 50 }], moves: outcomes, trapEvents: traps,
+          nextTurnIn: turnNo === 6 ? 0.01 : 0,
+        } };
+      }
+      posted.push(body);
+      return { status: 400, body: { code: 2, errors: ['late ' + token] } };
+    },
+  });
+  t.after(() => session.stop());
+  session.start({ token, environment: 'test', options: { mode: 'balanced' } });
+  assert.equal(session.snapshot().logFile, 'logs/live-example.jsonl');
+  await until(() => session.snapshot().plan?.command.turnNo === 4);
+  session.updateOptions({ waypoint: [1, 2] });
+  session.requestRecall();
+  await until(() => closed);
+  const byType = type => entries.filter(e => e.type === type);
+  assert.equal(entries[0].type, 'session.start');
+  assert.equal(entries.at(-1).type, 'session.end');
+  assert.equal(entries.at(-1).phase, 'error');
+  assert.deepEqual(byType('arena').map(e => e.turnNo), [4, 6]);
+  assert.deepEqual(byType('arena')[0].moves, outcomes);
+  assert.deepEqual(byType('arena')[0].trapEvents, traps);
+  assert.deepEqual(byType('options')[0].options.waypoint, [1, 2]);
+  assert.deepEqual(byType('recall.request')[0].mice, ['m']);
+  assert.deepEqual(byType('move.send').map(e => e.command), posted);
+  const [sent] = byType('move.send');
+  assert.equal(sent.command.recall, true);
+  assert.equal(sent.decisions[0].role, 'recall');
+  const response = byType('http.result').find(e => e.path === '/api/move');
+  assert.deepEqual([response.roundId, response.turnNo, response.status, response.code], ['r', 4, 400, 2]);
+  assert.ok(response.durationMs >= 0);
+  assert.match(response.error, /late/);
+  assert.deepEqual(byType('turn.gap').map(e => [e.first, e.last]), [[5, 5]]);
+  assert.deepEqual(byType('turn.missed').map(e => e.turnNo), [6]);
+  assert.ok(!JSON.stringify(entries).includes(token));
+});
+
+test('an unavailable journal reports its failure while the live loop continues', async t => {
+  let requests = 0;
+  const session = new LiveSession({
+    createPlanner: freshPlanner,
+    journalFactory() { throw new Error('volume offline'); },
+    transport: async () => { requests++; return { status: 403, body: {} }; },
+  });
+  t.after(() => session.stop());
+  session.start({ token: 'test-only', environment: 'test' });
+  assert.match(session.snapshot().logError, /volume offline/);
+  assert.equal(session.snapshot().logFile, null);
+  await until(() => session.snapshot().phase === 'error');
+  assert.equal(requests, 1);
+});

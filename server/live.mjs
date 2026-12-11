@@ -20,6 +20,10 @@ function errorText(error, token) {
   return (token ? text.replaceAll(token, '•••') : text).slice(0, 360);
 }
 
+function journalOptions({ mode, exit, waypoint, turnLimit }) {
+  return { mode, exit, waypoint, turnLimit };
+}
+
 async function sendRequest(url, { token, body, signal }) {
   const headers = { 'X-Auth-Token': token, Accept: 'application/json' };
   const data = body === undefined ? undefined : JSON.stringify(body);
@@ -87,22 +91,24 @@ function captainRecall(arena, plan) {
 function blankState() {
   return {
     running: false, phase: 'stopped', environment: null, options: {}, arena: null, plan: null,
-    lastError: null, log: [], requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
+    lastError: null, log: [], logFile: null, logError: null, requests: 0, movesSent: 0, missedDeadlines: 0, recallPending: false,
   };
 }
 
 export class LiveSession {
   #createPlanner;
   #transport;
+  #journalFactory;
   #state = blankState();
   #run = null;
   #info = null;
   #nextRequestAt = 0;
   #lastAttempt = null;
 
-  constructor({ createPlanner, transport = sendRequest }) {
+  constructor({ createPlanner, transport = sendRequest, journalFactory }) {
     this.#createPlanner = createPlanner;
     this.#transport = transport;
+    this.#journalFactory = journalFactory;
   }
 
   snapshot() {
@@ -113,9 +119,22 @@ export class LiveSession {
     if (this.#run) throw new Error('Сессия уже запущена.');
     checkCredentials(environment, token);
     if (this.#info) this.#finishInfo(this.#info, new Error('Запуск автопилота прервал диагностический запрос.'));
-    const run = { environment, token, controller: new AbortController(), planner: this.#createPlanner(), recall: null };
-    this.#state = { ...blankState(), running: true, phase: 'connecting', environment, options: { ...options } };
+    const run = { environment, token, controller: new AbortController(), planner: this.#createPlanner(), recall: null, journal: null };
+    const state = { ...blankState(), running: true, phase: 'connecting', environment, options: { ...options } };
+    this.#state = state;
     this.#run = run;
+    const onError = error => {
+      if (this.#state !== state || state.logError) return;
+      state.logError = 'Ошибка записи игрового журнала. ' + errorText(error, run.token);
+      this.#log('error', state.logError);
+    };
+    try {
+      run.journal = this.#journalFactory?.({ source: 'live', environment, secret: token, onError });
+      state.logFile = run.journal?.file ?? null;
+    } catch (error) {
+      onError(error);
+    }
+    this.#record(run, 'session.start', { environment, options: journalOptions(options) });
     this.#log('info', 'Подключение к ' + (environment === 'test' ? 'тестовому' : 'турнирному') + ' серверу.');
     void this.#play(run);
     return this.snapshot();
@@ -123,6 +142,7 @@ export class LiveSession {
 
   updateOptions(options) {
     this.#state.options = { ...this.#state.options, ...options };
+    this.#record(this.#run, 'options', { options: journalOptions(this.#state.options) });
     return this.snapshot();
   }
 
@@ -137,6 +157,7 @@ export class LiveSession {
     this.#run.recall = { group, sentTurn: null };
     this.#state.recallPending = true;
     if (!sent && plan) this.#state.plan = captainRecall(arena, plan);
+    this.#record(this.#run, 'recall.request', { mice: livingMice(arena).map(m => m.id) });
     this.#log('info', 'Капитан запросил отзыв отряда.');
     return this.snapshot();
   }
@@ -179,6 +200,7 @@ export class LiveSession {
       const value = await this.#request(job.run, infoPaths.get(job.resource), undefined, requestSignal);
       const valid = job.resource === 'logs' ? Array.isArray(value) : Array.isArray(value.rounds);
       if (!valid) throw new Error('Некорректный ответ сервера на запрос диагностики.');
+      if (job.resource === 'logs') this.#record(job.run, 'api.logs', { entries: value.map(({ time, message }) => ({ time, message })) });
       this.#finishInfo(job, null, value);
     } catch (error) {
       this.#finishInfo(job, error);
@@ -194,6 +216,9 @@ export class LiveSession {
   }
 
   #end(phase) {
+    const { requests, movesSent, missedDeadlines } = this.#state;
+    this.#record(this.#run, 'session.end', { phase, requests, movesSent, missedDeadlines });
+    this.#run.journal?.close();
     if (this.#info) this.#finishInfo(this.#info, new Error('Сессия остановлена.'));
     this.#run.controller.abort();
     this.#run.token = '';
@@ -210,6 +235,15 @@ export class LiveSession {
     if (log.length > 100) log.shift();
   }
 
+  #record(run, type, fields, arena = this.#state.arena) {
+    // A stopped run can still return from its transport after a reconnect.
+    if (run && run === this.#run) run.journal?.write(type, {
+      roundId: arena?.roundId ?? null,
+      turnNo: arena?.turnNo ?? null,
+      ...fields,
+    });
+  }
+
   async #slot(signal) {
     // The clock survives stop/start. A reconnect cannot burst through the token quota.
     while (this.#nextRequestAt > clock()) {
@@ -221,25 +255,40 @@ export class LiveSession {
   async #request(run, path, body, signal = run.controller.signal) {
     signal.throwIfAborted();
     const url = origins.get(run.environment) + path;
-    this.#nextRequestAt = clock() + requestSpacing;
+    const started = clock();
+    this.#nextRequestAt = started + requestSpacing;
     this.#state.requests++;
-    const response = await this.#transport(url, {
-      token: run.token, body, signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
-    });
-    signal.throwIfAborted();
-    const { status, body: result } = response;
-    if (status === 429) {
-      this.#nextRequestAt = Math.max(this.#nextRequestAt, clock() + Math.max(1000, retryDelay(response.retryAfter)));
+    let response, message;
+    try {
+      response = await this.#transport(url, {
+        token: run.token, body, signal: AbortSignal.any([signal, AbortSignal.timeout(9000)]),
+      });
+      signal.throwIfAborted();
+      const { status, body: result } = response;
+      if (status === 429) {
+        this.#nextRequestAt = Math.max(this.#nextRequestAt, clock() + Math.max(1000, retryDelay(response.retryAfter)));
+      }
+      if (status !== 200 || result?.code || result?.errors?.length) {
+        const details = Array.isArray(result?.errors) ? result.errors.join(' · ') : String(result?.error || '');
+        const code = result?.code ? ' / ' + result.code : '';
+        const e = new Error('HTTP ' + status + code + (details ? ' — ' + details : ''));
+        e.status = status;
+        throw e;
+      }
+      if (result === null || typeof result !== 'object') throw new Error('Игровой сервер прислал некорректный JSON.');
+      return result;
+    } catch (err) {
+      message = errorText(err, run.token);
+      throw err;
+    } finally {
+      const result = response?.body;
+      const context = path === '/api/arena' && typeof result?.roundId === 'string' ? result : this.#state.arena;
+      this.#record(run, 'http.result', {
+        path, method: body === undefined ? 'GET' : 'POST', status: response?.status ?? null,
+        durationMs: Math.round(clock() - started), code: result?.code ?? result?.errCode ?? null,
+        error: message ?? null, retryAfter: response?.retryAfter,
+      }, context);
     }
-    if (status !== 200 || result?.code || result?.errors?.length) {
-      const details = Array.isArray(result?.errors) ? result.errors.join(' · ') : String(result?.error || '');
-      const code = result?.code ? ' / ' + result.code : '';
-      const e = new Error('HTTP ' + status + code + (details ? ' — ' + details : ''));
-      e.status = status;
-      throw e;
-    }
-    if (result === null || typeof result !== 'object') throw new Error('Игровой сервер прислал некорректный JSON.');
-    return result;
   }
 
   async #play(run) {
@@ -259,11 +308,23 @@ export class LiveSession {
         const old = this.#state.arena;
         const fresh = old?.roundId !== arena.roundId || old?.turnNo !== arena.turnNo;
         this.#state.arena = arena;
-        if (fresh) this.#state.plan = null;
+        if (fresh) {
+          this.#state.plan = null;
+          if (old?.roundId === arena.roundId && arena.turnNo > old.turnNo + 1) {
+            this.#record(run, 'turn.gap', { first: old.turnNo + 1, last: arena.turnNo - 1 });
+          }
+          // Store the API observation, including the outcome of the previous turn,
+          // instead of the entire growing planner atlas.
+          const observation = Object.fromEntries(listFields.map(field => [field, arena[field]]));
+          this.#record(run, 'arena', { nextTurnIn: seconds, ...observation });
+        }
         if (run.recall) {
           const { group, sentTurn } = run.recall;
           if (group !== recallGroup(arena) || (sentTurn !== null && arena.turnNo !== sentTurn)) {
-            if (sentTurn === null) this.#log('info', 'Состав отряда изменился. Запрос отзыва снят.');
+            if (sentTurn === null) {
+              this.#record(run, 'recall.cancel', { reason: 'squadChanged' });
+              this.#log('info', 'Состав отряда изменился. Запрос отзыва снят.');
+            }
             run.recall = null;
             this.#state.recallPending = false;
           }
@@ -280,6 +341,7 @@ export class LiveSession {
         let missed = key !== this.#lastAttempt;
         if (key !== this.#lastAttempt && (deadline === null || this.#nextRequestAt < deadline)) {
           // Plan during the mandatory GET/POST gap. The next plan picks up operator edits.
+          operation = 'plan';
           const plan = run.planner.plan(arena, this.#state.options);
           const command = plan?.command;
           if (command?.roundId !== arena.roundId || command.turnNo !== arena.turnNo || !Array.isArray(command.mice)) {
@@ -299,13 +361,16 @@ export class LiveSession {
               run.recall.sentTurn = arena.turnNo;
               this.#log('info', 'Отправлен отзыв по команде капитана.');
             }
-            await this.#request(run, '/api/move', this.#state.plan.command);
+            const { command: batch, decisions } = this.#state.plan;
+            this.#record(run, 'move.send', { command: batch, decisions: decisions ?? [] });
+            await this.#request(run, '/api/move', batch);
             this.#state.movesSent++;
             this.#state.lastError = null;
           }
         }
         if (missed && fresh) {
           this.#state.missedDeadlines++;
+          this.#record(run, 'turn.missed', { reason: 'deadline', nextTurnIn: seconds });
           this.#log('warn', 'Окно текущего хода истекло до отправки команды.');
         }
         const job = this.#info;
@@ -319,6 +384,7 @@ export class LiveSession {
         if (signal.aborted) return;
         const message = errorText(err, run.token);
         this.#state.lastError = message;
+        this.#record(run, 'error', { operation, message });
         this.#log('error', message);
         if ([401, 403].includes(err.status) || (err.status === 400 && /token|токен/i.test(message))) {
           this.#end('error');
